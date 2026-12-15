@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Post, Request, UseGuards, Param, UnauthorizedException } from '@nestjs/common';
 import { AuthService } from './auth.service';
-import { LoginDto, PhonePasswordLoginDto } from './dto/login.dto';
+import { AdminLoginDto, LoginDto, PhonePasswordLoginDto } from './dto/login.dto';
 import { SetPasswordDto } from './dto/set-password.dto';
 import {
   ForgotEmailPasswordDto,
@@ -33,6 +33,12 @@ export class AuthController {
   @Post('login/phone-password')
   async loginPhonePassword(@Body() body: PhonePasswordLoginDto) {
     const user = await this.authService.validatePhonePassword(body.phoneNumber, body.password);
+    return this.authService.login(user);
+  }
+
+  @Post('admin/login')
+  async adminLogin(@Body() body: AdminLoginDto) {
+    const user = await this.authService.validateAdminPhonePassword(body.phoneNumber, body.password);
     return this.authService.login(user);
   }
 

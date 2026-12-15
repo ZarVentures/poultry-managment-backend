@@ -77,6 +77,18 @@ DB_PASSWORD=your_postgres_password
 DB_NAME=poultry
 ```
 
+### Airtel SMS OTP (staging)
+
+Set `OTP_PROVIDER=airtel` in the staging backend environment and provide
+either `AIRTEL_SMS_USERNAME` and `AIRTEL_SMS_PASSWORD`, or the pre-encoded
+`AIRTEL_SMS_AUTH` token, plus `AIRTEL_SMS_CUSTOMER_ID`, `AIRTEL_SMS_DLT_TEMPLATE_ID`,
+`AIRTEL_SMS_ENTITY_ID`, `AIRTEL_SMS_SUB_ACCOUNT_ID`, `AIRTEL_SMS_MDR_CATEGORY`,
+and `AIRTEL_SMS_SOURCE_ADDRESS`. When using username and password, the backend
+encodes them as HTTP Basic credentials. For `AIRTEL_SMS_AUTH`, provide the
+pre-encoded value without the `Basic ` prefix. Keep credentials in the
+environment/secret store; do not commit them. The default
+`OTP_PROVIDER=dev` remains suitable for local development.
+
 ### 4. Start the Application
 
 Development mode:
