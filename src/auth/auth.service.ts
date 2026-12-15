@@ -111,6 +111,14 @@ export class AuthService {
     return user;
   }
 
+  async validateAdminPhonePassword(phoneNumber: string, pass: string): Promise<User> {
+    const user = await this.validatePhonePassword(phoneNumber, pass);
+    if (this.roleOf(user) !== 'admin') {
+      throw new UnauthorizedException('Admin access required');
+    }
+    return user;
+  }
+
   async getPasswordStatus(userId: string): Promise<{ hasPassword: boolean }> {
     return { hasPassword: await this.usersService.hasPassword(userId) };
   }
@@ -130,7 +138,7 @@ export class AuthService {
 
     const otp = await this.otpService.generateSecureOtp(phoneNumber, 'password-reset');
     await this.otpService.sendOtpSms(phoneNumber, otp);
-    return { message: 'OTP sent successfully', devOtp: otp };
+    return { message: 'OTP sent successfully', ...this.devOtpField(otp) };
   }
 
   async resetPasswordPhone(phoneNumber: string, otp: string, password: string) {
@@ -186,7 +194,7 @@ export class AuthService {
     const otp = await this.otpService.generateSecureOtp(phoneNumber);
     await this.otpService.sendOtpSms(phoneNumber, otp);
 
-    return { message: 'OTP sent successfully', devOtp: otp };
+    return { message: 'OTP sent successfully', ...this.devOtpField(otp) };
   }
 
   async loginVerifyOtp(phoneNumber: string, otp: string) {
@@ -233,7 +241,7 @@ export class AuthService {
     const otp = await this.otpService.generateSecureOtp(phoneNumber);
     await this.otpService.sendOtpSms(phoneNumber, otp);
 
-    return { message: 'OTP sent. Please verify your phone number.', devOtp: otp };
+    return { message: 'OTP sent. Please verify your phone number.', ...this.devOtpField(otp) };
   }
 
   async registerVerifyOtp(name: string, phoneNumber: string, otp: string, password: string) {
