@@ -651,6 +651,8 @@ export class UsersService {
       'communication_logs',
       'failed_accounting_jobs',
       'subscription_payments',
+      'payment_transactions',
+      'shop_subscriptions',
       'audit_logs',
       'user_permissions',
       'role_permissions',

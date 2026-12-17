@@ -8,7 +8,9 @@
     "start": "node dist/main.js",
     "start:dev": "ts-node-dev --respawn --transpile-only src/main.ts",
     "start:prod": "node dist/main.js",
-    "lint": "echo \"No linter configured\""
+    "lint": "echo \"No linter configured\"",
+    "test:subscription": "ts-node --transpile-only src/subscription/subscription-access.test.ts",
+    "migrate:subscription": "node apply-subscription-billing-migration.js"
   },
   "dependencies": {
     "@aws-sdk/client-ses": "^3.1049.0",
@@ -38,6 +40,7 @@
     "passport-local": "^1.0.0",
     "pg": "^8.13.0",
     "qrcode": "^1.5.4",
+    "razorpay": "^2.9.8",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
     "swagger-ui-express": "^5.0.1",

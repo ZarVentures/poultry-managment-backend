@@ -62,12 +62,17 @@ import { AccountingModule } from './modules/accounting/accounting.module';
 import { FailedAccountingJob } from './modules/accounting/failed-jobs.entity';
 import { TenantsModule } from './tenants/tenants.module';
 import { Tenant } from './tenants/tenant.entity';
+import { SubscriptionModule } from './subscription/subscription.module';
+import { SubscriptionPlan } from './subscription/entities/subscription-plan.entity';
+import { ShopSubscription } from './subscription/entities/shop-subscription.entity';
+import { PaymentTransaction } from './subscription/entities/payment-transaction.entity';
+import { PaymentWebhookLog } from './subscription/entities/payment-webhook-log.entity';
 
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
-      envFilePath: ['.env'],
+      envFilePath: ['.env', '.env.local', '.env.staging'],
     }),
     TypeOrmModule.forRootAsync({
       inject: [ConfigService],
@@ -82,7 +87,7 @@ import { Tenant } from './tenants/tenant.entity';
             ssl: {
               rejectUnauthorized: false
             },
-            entities: [User, Vehicle, Farmer, Retailer, PurchaseOrder, PurchaseOrderItem, PurchaseOrderPayment, Sale, SalePayment, BirdReturn, VehicleBirdReturn, Expense, ExpenseCategory, InventoryItem, Settings, AuditLog, GodownInwardEntry, GodownSale, GodownSalePayment, GodownMortality, GodownExpense, Cage, RolePermission, UserPermission, Mortality, Product, BillingParty, BillingSale, BillingPayment, BillingLedger, PaymentVoucher, CommunicationLog, FailedAccountingJob, OtpSession, Tenant],
+            entities: [User, Vehicle, Farmer, Retailer, PurchaseOrder, PurchaseOrderItem, PurchaseOrderPayment, Sale, SalePayment, BirdReturn, VehicleBirdReturn, Expense, ExpenseCategory, InventoryItem, Settings, AuditLog, GodownInwardEntry, GodownSale, GodownSalePayment, GodownMortality, GodownExpense, Cage, RolePermission, UserPermission, Mortality, Product, BillingParty, BillingSale, BillingPayment, BillingLedger, PaymentVoucher, CommunicationLog, FailedAccountingJob, OtpSession, Tenant, SubscriptionPlan, ShopSubscription, PaymentTransaction, PaymentWebhookLog],
             // entities: [User, Vehicle, Farmer, Retailer, PurchaseOrder, PurchaseOrderItem, PurchaseOrderPayment, Sale, SalePayment, Expense, ExpenseCategory, InventoryItem, Settings, AuditLog, GodownInwardEntry, GodownSale, GodownSalePayment, GodownMortality, GodownExpense, Cage, RolePermission, UserPermission, Mortality, Product, BillingParty, BillingSale, BillingPayment, BillingLedger, PaymentVoucher, FailedAccountingJob],
             synchronize: config.get<string>('DB_SYNCHRONIZE') === 'true',
             logging: config.get<boolean>('DB_LOGGING', false),
@@ -98,7 +103,7 @@ import { Tenant } from './tenants/tenant.entity';
           username: config.get<string>('DB_USERNAME', 'postgres'),
           password: config.get<string>('DB_PASSWORD', 'postgres'),
           database: config.get<string>('DB_NAME', 'poultry'),
-          entities: [User, Vehicle, Farmer, Retailer, PurchaseOrder, PurchaseOrderItem, PurchaseOrderPayment, Sale, SalePayment, BirdReturn, VehicleBirdReturn, Expense, ExpenseCategory, InventoryItem, Settings, AuditLog, GodownInwardEntry, GodownSale, GodownSalePayment, GodownMortality, GodownExpense, Cage, RolePermission, UserPermission, Mortality, Product, BillingParty, BillingSale, BillingPayment, BillingLedger, PaymentVoucher, CommunicationLog, FailedAccountingJob, OtpSession, Tenant],
+          entities: [User, Vehicle, Farmer, Retailer, PurchaseOrder, PurchaseOrderItem, PurchaseOrderPayment, Sale, SalePayment, BirdReturn, VehicleBirdReturn, Expense, ExpenseCategory, InventoryItem, Settings, AuditLog, GodownInwardEntry, GodownSale, GodownSalePayment, GodownMortality, GodownExpense, Cage, RolePermission, UserPermission, Mortality, Product, BillingParty, BillingSale, BillingPayment, BillingLedger, PaymentVoucher, CommunicationLog, FailedAccountingJob, OtpSession, Tenant, SubscriptionPlan, ShopSubscription, PaymentTransaction, PaymentWebhookLog],
           synchronize: config.get<string>('DB_SYNCHRONIZE') === 'true',
           logging: config.get<boolean>('DB_LOGGING', false),
           timezone: 'Z', // Use UTC for consistency, handle IST in application layer
@@ -130,6 +135,7 @@ import { Tenant } from './tenants/tenant.entity';
     NotificationsModule,
     AccountingModule,
     TenantsModule,
+    SubscriptionModule,
   ],
 })
 export class AppModule implements NestModule {

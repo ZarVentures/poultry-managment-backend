@@ -96,6 +96,7 @@ export class OtpService {
     const template =
       this.configService.get<string>('AIRTEL_SMS_MESSAGE')?.trim() ||
       'Your Poultry Sathi verification OTP is {otp}. It is valid for 5 minutes. Please do not share this OTP with anyone. - ZAR SOLUTIONS';
+    const subAccountId = this.configService.get<string>('AIRTEL_SMS_SUB_ACCOUNT_ID')?.trim();
     const payload = {
       customerId: configValue('AIRTEL_SMS_CUSTOMER_ID'),
       destinationAddress: [this.airtelDestination(phoneNumber)],
@@ -105,7 +106,7 @@ export class OtpService {
       messageRequestId: randomUUID(),
       messageType: this.configService.get<string>('AIRTEL_SMS_MESSAGE_TYPE')?.trim() || 'SERVICE_IMPLICIT',
       metaData: {
-        subAccountId: configValue('AIRTEL_SMS_SUB_ACCOUNT_ID'),
+        ...(subAccountId ? { subAccountId } : {}),
         mdrCategory: configValue('AIRTEL_SMS_MDR_CATEGORY'),
       },
       sourceAddress: configValue('AIRTEL_SMS_SOURCE_ADDRESS'),

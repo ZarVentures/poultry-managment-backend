@@ -18,6 +18,10 @@ const NO_SHOP_ALLOWLIST = [
   '/api/tenants',
   '/api/tenants/me',
   '/api/auth',
+  '/api/v1/plans',
+  '/api/plans',
+  '/api/v1/payments/razorpay/webhook',
+  '/api/payments/razorpay/webhook',
 ];
 
 @Injectable()
