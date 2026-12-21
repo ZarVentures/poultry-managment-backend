@@ -5,6 +5,7 @@ import { Cage } from '../../cages/cage.entity';
 
 export type PurchaseStatus = 'pending' | 'received' | 'cancelled';
 export type PurchasePaymentStatus = 'paid' | 'pending' | 'partial';
+export type PurchaseMode = 'cage' | 'bulk';
 
 @Entity({ name: 'purchase_orders' })
 export class PurchaseOrder {
@@ -50,6 +51,18 @@ export class PurchaseOrder {
   vehicleId?: string;
 
   // Bird details (bird_type removed — broiler only)
+  @Column({ name: 'purchase_mode', type: 'varchar', length: 20, default: 'cage' })
+  purchaseMode!: PurchaseMode;
+
+  @Column({ name: 'total_birds', type: 'integer', nullable: true })
+  totalBirds?: number | null;
+
+  @Column({ name: 'remaining_weight', type: 'numeric', precision: 10, scale: 2, nullable: true })
+  remainingWeight?: number | null;
+
+  @Column({ name: 'remaining_birds', type: 'integer', nullable: true })
+  remainingBirds?: number | null;
+
   @Column({ name: 'total_weight', type: 'numeric', precision: 10, scale: 2, default: 0 })
   totalWeight!: number;
 

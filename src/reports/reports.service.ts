@@ -1001,7 +1001,10 @@ export class ReportsService {
       whereMortality.mortalityDate = inwardRange;
     }
 
-    const [sales, inwards, godownSales, godownMortalities] = await Promise.all([
+    const whereBulk: any = { purchaseMode: 'bulk' };
+    if (inwardRange) whereBulk.orderDate = inwardRange;
+
+    const [sales, inwards, godownSales, godownMortalities, bulkOrders] = await Promise.all([
       this.saleRepository.find({
         where: this.tenantWhere(whereSale),
         order: { saleDate: 'DESC' },
@@ -1019,6 +1022,10 @@ export class ReportsService {
       this.godownMortalityRepository.find({
         where: this.tenantWhere(whereMortality),
         order: { mortalityDate: 'DESC' },
+      }),
+      this.purchaseRepository.find({
+        where: this.tenantWhere(whereBulk),
+        order: { orderDate: 'DESC' },
       }),
     ]);
 
@@ -1147,12 +1154,47 @@ export class ReportsService {
       };
     });
 
-    const salesChannel = this.channelSummary('vehicle_sales', 'Sales', salesRows);
+    const bulkBillNos = new Set(bulkOrders.map((o) => o.orderNumber));
+    const billedByBulkBill = new Map<string, { kg: number; birds: number; loss: number }>();
+    for (const row of salesRows) {
+      if (!row.purchaseBillNo || !bulkBillNos.has(row.purchaseBillNo)) continue;
+      const cur = billedByBulkBill.get(row.purchaseBillNo) || { kg: 0, birds: 0, loss: 0 };
+      cur.kg += this.num(row.recordedWeight);
+      cur.birds += Number(row.birds || 0);
+      cur.loss += this.num(row.weightLoss);
+      billedByBulkBill.set(row.purchaseBillNo, cur);
+    }
+
+    const bulkRows = bulkOrders.map((po) => {
+      const purchaseWeight = this.round2(this.num(po.totalWeight));
+      const remaining = po.remainingWeight != null ? this.round2(this.num(po.remainingWeight)) : purchaseWeight;
+      const billed = billedByBulkBill.get(po.orderNumber) || { kg: 0, birds: 0, loss: 0 };
+      const soldKg = this.round2(Math.max(billed.kg, purchaseWeight - remaining));
+      const weightLoss = this.round2(billed.loss > 0 ? billed.loss : Math.max(0, purchaseWeight - remaining - billed.kg));
+      return {
+        channel: 'bulk_lots',
+        channelLabel: 'Bulk lots',
+        documentNo: po.orderNumber || '-',
+        date: po.orderDate,
+        party: po.supplierName || '-',
+        purchaseBillNo: po.orderNumber || '-',
+        birds: po.totalBirds != null ? Number(po.totalBirds) : billed.birds,
+        purchaseWeight,
+        recordedWeight: soldKg,
+        remainingWeight: remaining,
+        weightLoss,
+        lossPercent: purchaseWeight > 0 ? this.round2((weightLoss / purchaseWeight) * 100) : 0,
+      };
+    });
+
+    const cageSalesRows = salesRows.filter((row) => !bulkBillNos.has(row.purchaseBillNo || ''));
+    const salesChannel = this.channelSummary('vehicle_sales', 'Sales', cageSalesRows);
     const inwardChannel = this.channelSummary('godown_inward', 'Godown Inward', inwardRows);
     const godownSalesChannel = this.channelSummary('godown_sales', 'Godown Sales', godownSalesRows);
     const mortalityChannel = this.channelSummary('godown_mortality', 'Godown Mortality', mortalityRows);
 
-    const byChannel = [salesChannel, inwardChannel, godownSalesChannel, mortalityChannel];
+    const bulkChannel = this.channelSummary('bulk_lots', 'Bulk lots', bulkRows);
+    const byChannel = [salesChannel, bulkChannel, inwardChannel, godownSalesChannel, mortalityChannel];
     const totalLoss = this.round2(byChannel.reduce((s, c) => s + c.weightLoss, 0));
     const godownLedger = await this.godownService.getStockLedger({ startDate, endDate });
     const godownReconciliation = godownLedger?.period?.reconciliation || null;
@@ -1177,7 +1219,7 @@ export class ReportsService {
         godownReconciliation,
       },
       byChannel,
-      details: [...salesRows, ...inwardRows, ...godownSalesRows, ...mortalityRows].filter((row) =>
+      details: [...salesRows, ...bulkRows, ...inwardRows, ...godownSalesRows, ...mortalityRows].filter((row) =>
         !this.isWeightLossFormulaText(row.documentNo, row.party),
       ),
       dateRange: { startDate, endDate },
