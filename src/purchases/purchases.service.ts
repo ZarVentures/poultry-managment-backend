@@ -89,21 +89,30 @@ export class PurchasesService {
     if (!dto.orderDate) {
       throw new BadRequestException('Purchase date is required');
     }
+    const purchaseMode = dto.purchaseMode === 'bulk' ? 'bulk' : 'cage';
     const cages = (dto.cages || []).filter((c) => Number(c.numberOfBirds) > 0 && Number(c.cageWeight) > 0);
-    if (!cages.length) {
+    if (purchaseMode === 'cage' && !cages.length) {
       throw new BadRequestException('Add at least one cage with birds and weight');
     }
     if (!(parseFloat(dto.ratePerKg || '0') > 0)) {
       throw new BadRequestException('Rate per kg is required');
     }
-    dto.cages = cages;
+    dto.cages = purchaseMode === 'bulk' ? [] : cages;
 
     const existing = await this.purchaseOrderRepository.findOne({ where: this.tenantWhere({ orderNumber }) });
     if (existing) throw new BadRequestException(`Purchase order ${orderNumber} already exists`);
 
     let totalWeight = 0;
-    if (dto.cages && dto.cages.length > 0) {
+    let totalBirds: number | null = null;
+    if (purchaseMode === 'bulk') {
+      totalWeight = parseFloat(dto.totalWeight || '0');
+      if (!(totalWeight > 0)) {
+        throw new BadRequestException('Total weight is required for bulk purchase');
+      }
+      totalBirds = dto.totalBirds != null && Number(dto.totalBirds) > 0 ? Number(dto.totalBirds) : null;
+    } else if (dto.cages && dto.cages.length > 0) {
       totalWeight = dto.cages.reduce((sum, c) => sum + c.cageWeight, 0);
+      totalBirds = dto.cages.reduce((sum, c) => sum + (Number(c.numberOfBirds) || 0), 0);
     } else {
       totalWeight = parseFloat(dto.totalWeight || '0');
     }
@@ -125,6 +134,10 @@ export class PurchasesService {
       farmerMobile: dto.farmerMobile,
       farmLocation: dto.farmLocation,
       vehicleId: dto.vehicleId,
+      purchaseMode,
+      totalBirds,
+      remainingWeight: purchaseMode === 'bulk' ? totalWeight : null,
+      remainingBirds: purchaseMode === 'bulk' ? totalBirds : null,
       ...amounts,
       purchasePaymentStatus,
       totalPaymentMade,
@@ -268,15 +281,38 @@ export class PurchasesService {
       if (existing) throw new BadRequestException(`Purchase order ${dto.orderNumber} already exists`);
     }
 
-    let totalWeight = typeof order.totalWeight === 'string' ? parseFloat(order.totalWeight) : order.totalWeight;
+    const purchaseMode = dto.purchaseMode === 'bulk' || dto.purchaseMode === 'cage'
+      ? dto.purchaseMode
+      : (order.purchaseMode === 'bulk' ? 'bulk' : 'cage');
+    let totalWeight = typeof order.totalWeight === 'string' ? parseFloat(order.totalWeight) : Number(order.totalWeight);
+    let totalBirds = order.totalBirds != null ? Number(order.totalBirds) : null;
+    let remainingWeight = order.remainingWeight != null ? Number(order.remainingWeight) : null;
+    let remainingBirds = order.remainingBirds != null ? Number(order.remainingBirds) : null;
 
-    if (dto.cages !== undefined) {
+    if (purchaseMode === 'bulk') {
+      if (dto.totalWeight !== undefined) {
+        const nextWeight = parseFloat(dto.totalWeight || '0');
+        if (!(nextWeight > 0)) {
+          throw new BadRequestException('Total weight is required for bulk purchase');
+        }
+        const soldKg = Math.max(0, totalWeight - (remainingWeight ?? totalWeight));
+        remainingWeight = Math.max(0, nextWeight - soldKg);
+        totalWeight = nextWeight;
+      }
+      if (dto.totalBirds !== undefined) {
+        const nextBirds = dto.totalBirds != null && Number(dto.totalBirds) > 0 ? Number(dto.totalBirds) : null;
+        const soldBirds = Math.max(0, (totalBirds || 0) - (remainingBirds ?? totalBirds ?? 0));
+        remainingBirds = nextBirds == null ? null : Math.max(0, nextBirds - soldBirds);
+        totalBirds = nextBirds;
+      }
+    } else if (dto.cages !== undefined) {
       await this.cagesService.replaceForPurchaseOrder(id, dto.cages.map(c => ({
         cageId: c.cageId,
         numberOfBirds: c.numberOfBirds,
         purchaseWeight: c.cageWeight,
       })));
       totalWeight = dto.cages.reduce((s, c) => s + c.cageWeight, 0);
+      totalBirds = dto.cages.reduce((s, c) => s + (Number(c.numberOfBirds) || 0), 0);
     }
 
     if (dto.items !== undefined) {
@@ -329,6 +365,10 @@ export class PurchasesService {
       farmerMobile: dto.farmerMobile ?? order.farmerMobile,
       farmLocation: dto.farmLocation ?? order.farmLocation,
       vehicleId: dto.vehicleId ?? order.vehicleId,
+      purchaseMode,
+      totalBirds,
+      remainingWeight,
+      remainingBirds,
       totalWeight, ratePerKg, totalAmount, transportCharges, otherCharges, grossAmount, netAmount,
       purchasePaymentStatus,
       totalPaymentMade, balanceAmount,
@@ -348,6 +388,10 @@ export class PurchasesService {
       farmerMobile: order.farmerMobile,
       farmLocation: order.farmLocation,
       vehicleId: order.vehicleId,
+      purchaseMode: order.purchaseMode,
+      totalBirds: order.totalBirds,
+      remainingWeight: order.remainingWeight,
+      remainingBirds: order.remainingBirds,
       totalWeight: order.totalWeight,
       ratePerKg: order.ratePerKg,
       totalAmount: order.totalAmount,
@@ -392,14 +436,44 @@ export class PurchasesService {
     return saved;
   }
 
-  async getInvoiceList(): Promise<Array<{ id: string; orderNumber: string; orderDate: string; supplierName: string }>> {
+  async getInvoiceList(): Promise<Array<{
+    id: string;
+    orderNumber: string;
+    orderDate: string;
+    supplierName: string;
+    purchaseMode: string;
+    totalWeight: number;
+    totalBirds: number | null;
+    remainingWeight: number | null;
+    remainingBirds: number | null;
+  }>> {
     const qb = this.purchaseOrderRepository
       .createQueryBuilder('po')
-      .select(['po.id', 'po.orderNumber', 'po.orderDate', 'po.supplierName'])
+      .select([
+        'po.id',
+        'po.orderNumber',
+        'po.orderDate',
+        'po.supplierName',
+        'po.purchaseMode',
+        'po.totalWeight',
+        'po.totalBirds',
+        'po.remainingWeight',
+        'po.remainingBirds',
+      ])
       .orderBy('po.orderDate', 'DESC');
     this.applyTenant(qb);
     const orders = await qb.getMany();
-    return orders.map(o => ({ id: o.id, orderNumber: o.orderNumber, orderDate: o.orderDate, supplierName: o.supplierName }));
+    return orders.map(o => ({
+      id: o.id,
+      orderNumber: o.orderNumber,
+      orderDate: o.orderDate,
+      supplierName: o.supplierName,
+      purchaseMode: o.purchaseMode || 'cage',
+      totalWeight: Number(o.totalWeight || 0),
+      totalBirds: o.totalBirds != null ? Number(o.totalBirds) : null,
+      remainingWeight: o.remainingWeight != null ? Number(o.remainingWeight) : null,
+      remainingBirds: o.remainingBirds != null ? Number(o.remainingBirds) : null,
+    }));
   }
 
   // Get cages for a purchase order — delegates to CagesService

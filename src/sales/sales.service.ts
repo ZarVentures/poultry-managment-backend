@@ -9,6 +9,7 @@ import { AccountingService } from '../modules/accounting/accounting.service';
 import { TenantContextService } from '../tenants/tenant-context.service';
 import { CagesService } from '../cages/cages.service';
 import { derivePaymentStatus } from '../common/payment-status.util';
+import { PurchaseOrder } from '../purchases/entities/purchase-order.entity';
 
 @Injectable()
 export class SalesService {
@@ -17,6 +18,8 @@ export class SalesService {
     private readonly saleRepository: Repository<Sale>,
     @InjectRepository(SalePayment)
     private readonly salePaymentRepository: Repository<SalePayment>,
+    @InjectRepository(PurchaseOrder)
+    private readonly purchaseOrderRepository: Repository<PurchaseOrder>,
     private readonly accountingService: AccountingService,
     private readonly tenantContext: TenantContextService,
     private readonly cagesService: CagesService,
@@ -101,12 +104,23 @@ export class SalesService {
     if (!(parseFloat(dto.unitPrice || '0') > 0)) {
       throw new BadRequestException('Rate per kg is required');
     }
-    if (dto.purchaseBillNo) {
+    const purchase = dto.purchaseBillNo
+      ? await this.findPurchaseByBillNo(dto.purchaseBillNo)
+      : null;
+    const isBulkPurchase = purchase?.purchaseMode === 'bulk';
+    if (isBulkPurchase && dto.saleMode === 'from_godown') {
+      throw new BadRequestException('Bulk purchases cannot be sold from godown');
+    }
+    if (dto.purchaseBillNo && !isBulkPurchase) {
       const cages = (dto.cages || []).filter((c) => Number(c.soldBirds) > 0 && Number(c.soldWeight) > 0);
       if (!cages.length) {
         throw new BadRequestException('Select at least one cage with birds and weight');
       }
       dto.cages = cages;
+    }
+    if (isBulkPurchase) {
+      dto.cages = [];
+      dto.cageNo = dto.cageNo || 'BULK';
     }
 
     const existing = await this.saleRepository.findOne({ where: this.tenantWhere({ invoiceNumber }) });
@@ -132,6 +146,7 @@ export class SalesService {
       unit: dto.unit,
       unitPrice: parseFloat(dto.unitPrice || '0'),
       ...amounts,
+      weightShortageKg: parseFloat(dto.weightShortageKg || dto.weightShortage || '0') || 0,
       paymentStatus,
       amountReceived: totalPaymentMade,
       notes: dto.notes,
@@ -149,7 +164,11 @@ export class SalesService {
       if (payments.length > 0) await this.salePaymentRepository.save(payments);
     }
 
-    await this.applySaleCages(savedId, dto.cages);
+    if (isBulkPurchase && purchase) {
+      await this.applyBulkSale(purchase, parseFloat(dto.quantity || '0'), Number(dto.numberOfBirds ?? dto.totalBirds ?? 0) || 0);
+    } else {
+      await this.applySaleCages(savedId, dto.cages);
+    }
 
     const fullSale = await this.findOne(savedId);
     this.accountingService.syncSale(fullSale).catch((err) => {
@@ -269,6 +288,9 @@ export class SalesService {
 
   async update(id: string, dto: UpdateSaleDto): Promise<Sale> {
     const sale = await this.findOne(id);
+    const previousBill = sale.purchaseBillNo;
+    const previousQty = Number(sale.quantity || 0);
+    const previousBirds = Number(sale.numberOfBirds || 0);
 
     if (dto.invoiceNumber && dto.invoiceNumber !== sale.invoiceNumber) {
       const existing = await this.saleRepository.findOne({ where: this.tenantWhere({ invoiceNumber: dto.invoiceNumber }) });
@@ -316,6 +338,9 @@ export class SalesService {
       saleMode: dto.saleMode ?? sale.saleMode,
       productType: dto.productType ?? sale.productType,
       quantity, unitPrice, ...amounts,
+      weightShortageKg: dto.weightShortageKg !== undefined || dto.weightShortage !== undefined
+        ? parseFloat(dto.weightShortageKg || dto.weightShortage || '0') || 0
+        : sale.weightShortageKg,
       unit: dto.unit ?? sale.unit,
       paymentStatus,
       amountReceived: totalPaymentMade,
@@ -324,8 +349,17 @@ export class SalesService {
       updatedAt: new Date(),
     });
 
+    const nextBill = dto.purchaseBillNo ?? sale.purchaseBillNo;
+    const nextPurchase = nextBill ? await this.findPurchaseByBillNo(nextBill) : null;
+    const nextIsBulk = nextPurchase?.purchaseMode === 'bulk';
+    if (nextIsBulk && (dto.saleMode ?? sale.saleMode) === 'from_godown') {
+      throw new BadRequestException('Bulk purchases cannot be sold from godown');
+    }
+
+    await this.revertBulkSale(previousBill, previousQty, previousBirds);
+
     // Use update() instead of save() to avoid cascade FK issue with sale_payments
-    if (dto.cages !== undefined) {
+    if (!nextIsBulk && dto.cages !== undefined) {
       await this.cagesService.revertVehicleSaleCages(id);
       await this.applySaleCages(id, dto.cages);
     }
@@ -348,6 +382,7 @@ export class SalesService {
       commission: sale.commission,
       otherCharges: sale.otherCharges,
       weightShortage: sale.weightShortage,
+      weightShortageKg: sale.weightShortageKg,
       mortalityDeduction: sale.mortalityDeduction,
       otherDeduction: sale.otherDeduction,
       grossAmount: sale.grossAmount,
@@ -360,6 +395,16 @@ export class SalesService {
       updatedAt: sale.updatedAt,
     });
     const updatedSale = await this.findOne(id);
+    if (nextIsBulk) {
+      const freshPurchase = await this.findPurchaseByBillNo(String(nextBill));
+      if (freshPurchase) {
+        await this.applyBulkSale(
+          freshPurchase,
+          Number(updatedSale.quantity || 0),
+          Number(updatedSale.numberOfBirds || 0),
+        );
+      }
+    }
     this.accountingService.syncSale(updatedSale).catch((err) => {
       console.error('Failed to trigger accounting sync for sale update:', err);
     });
@@ -368,8 +413,52 @@ export class SalesService {
 
   async remove(id: string): Promise<void> {
     const sale = await this.findOne(id);
+    await this.revertBulkSale(sale.purchaseBillNo, Number(sale.quantity || 0), Number(sale.numberOfBirds || 0));
     await this.cagesService.revertVehicleSaleCages(id);
     await this.saleRepository.remove(sale);
+  }
+
+  private async findPurchaseByBillNo(orderNumber: string): Promise<PurchaseOrder | null> {
+    if (!orderNumber?.trim()) return null;
+    return this.purchaseOrderRepository.findOne({
+      where: this.tenantWhere({ orderNumber: orderNumber.trim() }),
+    });
+  }
+
+  private async applyBulkSale(purchase: PurchaseOrder, soldKg: number, soldBirds: number): Promise<void> {
+    const remainingKg = Number(purchase.remainingWeight ?? purchase.totalWeight ?? 0);
+    const remainingBirds = purchase.remainingBirds != null ? Number(purchase.remainingBirds) : null;
+    if (soldKg > remainingKg + 0.001) {
+      throw new BadRequestException(`Sold weight exceeds remaining ${remainingKg.toFixed(2)} kg`);
+    }
+    if (remainingBirds != null && soldBirds > remainingBirds) {
+      throw new BadRequestException(`Sold birds exceed remaining ${remainingBirds}`);
+    }
+    purchase.remainingWeight = Math.max(0, remainingKg - soldKg);
+    if (remainingBirds != null) {
+      purchase.remainingBirds = Math.max(0, remainingBirds - soldBirds);
+    }
+    await this.purchaseOrderRepository.update(purchase.id, {
+      remainingWeight: purchase.remainingWeight,
+      remainingBirds: purchase.remainingBirds,
+    });
+  }
+
+  private async revertBulkSale(billNo: string | null | undefined, soldKg: number, soldBirds: number): Promise<void> {
+    const purchase = billNo ? await this.findPurchaseByBillNo(billNo) : null;
+    if (!purchase || purchase.purchaseMode !== 'bulk') return;
+    const remainingKg = Number(purchase.remainingWeight ?? 0) + Number(soldKg || 0);
+    const cap = Number(purchase.totalWeight || remainingKg);
+    purchase.remainingWeight = Math.min(cap, remainingKg);
+    if (purchase.remainingBirds != null || purchase.totalBirds != null) {
+      const restored = Number(purchase.remainingBirds ?? 0) + Number(soldBirds || 0);
+      const birdCap = purchase.totalBirds != null ? Number(purchase.totalBirds) : restored;
+      purchase.remainingBirds = Math.min(birdCap, restored);
+    }
+    await this.purchaseOrderRepository.update(purchase.id, {
+      remainingWeight: purchase.remainingWeight,
+      remainingBirds: purchase.remainingBirds,
+    });
   }
 
   private async applySaleCages(saleId: string, cages?: CreateSaleCageDto[]): Promise<void> {
