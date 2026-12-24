@@ -70,11 +70,16 @@ export class MortalityService {
 
     const source = createMortalityDto.source === 'godown' ? 'godown' : 'travel_sales';
     const died = Number(createMortalityDto.numberOfBirdsDied) || 0;
+    const isBulkLot = this.isBulkLot(purchaseOrder);
     if (source === 'godown') {
       await this.assertGodownBirdsAvailable(died);
     }
     if (source === 'travel_sales') {
-      await this.assertTravelSalesCage(createMortalityDto, died);
+      if (isBulkLot && purchaseOrder) {
+        await this.assertBulkLot(purchaseOrder, died, weight);
+      } else {
+        await this.assertTravelSalesCage(createMortalityDto, died);
+      }
     }
 
     const mortality = this.mortalityRepository.create({
@@ -83,7 +88,7 @@ export class MortalityService {
       purchaseInvoiceNo: invoiceNo || 'N/A',
       farmerName: createMortalityDto.farmerName || 'N/A',
       cause: createMortalityDto.cause || '',
-      cageIdNumber: createMortalityDto.cageIdNumber || undefined,
+      cageIdNumber: isBulkLot ? 'BULK' : (createMortalityDto.cageIdNumber || undefined),
       recordNumber,
       purchaseOrderId: purchaseOrder?.id,
       amount,
@@ -94,7 +99,9 @@ export class MortalityService {
     if (source === 'godown') {
       await this.syncGodownMortality(saved);
     }
-    if (source === 'travel_sales') {
+    if (source === 'travel_sales' && isBulkLot && purchaseOrder) {
+      await this.applyBulkMortality(purchaseOrder, weight, died);
+    } else if (source === 'travel_sales') {
       await this.cagesService.deductTravelMortalityBirds(
         saved.purchaseOrderId!,
         saved.cageIdNumber!,
@@ -163,16 +170,38 @@ export class MortalityService {
       mortality.amount = weight * rate;
     }
 
+    const previousPo = previousPurchaseOrderId
+      ? await this.purchaseOrderRepository.findOne({ where: this.tenantWhere({ id: previousPurchaseOrderId }) })
+      : null;
+    const nextPo = mortality.purchaseOrderId
+      ? await this.purchaseOrderRepository.findOne({ where: this.tenantWhere({ id: mortality.purchaseOrderId }) })
+      : null;
+    const previousWasBulk = this.isBulkLot(previousPo) || (previousCage || '').toUpperCase() === 'BULK';
+    const nextIsBulk = this.isBulkLot(nextPo);
+
     if (mortality.source === 'godown') {
       const creditBack = previousSource === 'godown' ? previousBirds : 0;
       await this.assertGodownBirdsAvailable(Number(mortality.numberOfBirdsDied) || 0, creditBack);
     }
     if (mortality.source === 'travel_sales') {
-      const sameCage =
-        previousSource === 'travel_sales' &&
-        previousPurchaseOrderId === mortality.purchaseOrderId &&
-        (previousCage || '').trim().toLowerCase() === (mortality.cageIdNumber || '').trim().toLowerCase();
-      await this.assertTravelSalesCage(mortality, Number(mortality.numberOfBirdsDied) || 0, sameCage ? previousBirds : 0);
+      if (nextIsBulk && nextPo) {
+        const sameLot = previousSource === 'travel_sales' && previousWasBulk && previousPurchaseOrderId === mortality.purchaseOrderId;
+        await this.assertBulkLot(
+          nextPo,
+          Number(mortality.numberOfBirdsDied) || 0,
+          Number(mortality.weightOfDeadBirds) || 0,
+          sameLot ? previousBirds : 0,
+          sameLot ? previousDeadWeight : 0,
+        );
+        mortality.cageIdNumber = 'BULK';
+      } else {
+        const sameCage =
+          previousSource === 'travel_sales' &&
+          !previousWasBulk &&
+          previousPurchaseOrderId === mortality.purchaseOrderId &&
+          (previousCage || '').trim().toLowerCase() === (mortality.cageIdNumber || '').trim().toLowerCase();
+        await this.assertTravelSalesCage(mortality, Number(mortality.numberOfBirdsDied) || 0, sameCage ? previousBirds : 0);
+      }
     }
 
     mortality.updatedAt = new Date();
@@ -183,7 +212,9 @@ export class MortalityService {
     } else {
       await this.removeLinkedGodownMortality(saved);
     }
-    if (previousSource === 'travel_sales' && previousPurchaseOrderId && previousCage) {
+    if (previousSource === 'travel_sales' && previousWasBulk && previousPo) {
+      await this.revertBulkMortality(previousPo, previousDeadWeight, previousBirds);
+    } else if (previousSource === 'travel_sales' && previousPurchaseOrderId && previousCage && (previousCage || '').toUpperCase() !== 'BULK') {
       await this.cagesService.restoreTravelMortalityBirds(
         previousPurchaseOrderId,
         previousCage,
@@ -191,7 +222,16 @@ export class MortalityService {
         previousDeadWeight,
       );
     }
-    if (saved.source === 'travel_sales' && saved.purchaseOrderId && saved.cageIdNumber) {
+    const freshNext = saved.purchaseOrderId
+      ? await this.purchaseOrderRepository.findOne({ where: this.tenantWhere({ id: saved.purchaseOrderId }) })
+      : null;
+    if (saved.source === 'travel_sales' && this.isBulkLot(freshNext) && freshNext) {
+      await this.applyBulkMortality(
+        freshNext,
+        Number(saved.weightOfDeadBirds) || 0,
+        Number(saved.numberOfBirdsDied) || 0,
+      );
+    } else if (saved.source === 'travel_sales' && saved.purchaseOrderId && saved.cageIdNumber && saved.cageIdNumber.toUpperCase() !== 'BULK') {
       await this.cagesService.deductTravelMortalityBirds(
         saved.purchaseOrderId,
         saved.cageIdNumber,
@@ -205,13 +245,26 @@ export class MortalityService {
   async remove(id: string): Promise<void> {
     const mortality = await this.findOne(id);
     await this.removeLinkedGodownMortality(mortality);
-    if (mortality.source === 'travel_sales' && mortality.purchaseOrderId && mortality.cageIdNumber) {
-      await this.cagesService.restoreTravelMortalityBirds(
-        mortality.purchaseOrderId,
-        mortality.cageIdNumber,
-        Number(mortality.numberOfBirdsDied) || 0,
-        Number(mortality.weightOfDeadBirds) || 0,
-      );
+    if (mortality.source === 'travel_sales' && mortality.purchaseOrderId) {
+      const po = await this.purchaseOrderRepository.findOne({
+        where: this.tenantWhere({ id: mortality.purchaseOrderId }),
+      });
+      if (this.isBulkLot(po) || (mortality.cageIdNumber || '').toUpperCase() === 'BULK') {
+        if (po) {
+          await this.revertBulkMortality(
+            po,
+            Number(mortality.weightOfDeadBirds) || 0,
+            Number(mortality.numberOfBirdsDied) || 0,
+          );
+        }
+      } else if (mortality.cageIdNumber) {
+        await this.cagesService.restoreTravelMortalityBirds(
+          mortality.purchaseOrderId,
+          mortality.cageIdNumber,
+          Number(mortality.numberOfBirdsDied) || 0,
+          Number(mortality.weightOfDeadBirds) || 0,
+        );
+      }
     }
     await this.mortalityRepository.remove(mortality);
   }
@@ -278,6 +331,69 @@ export class MortalityService {
       totalValue,
       totalRecords: mortalities.length + orphanGodownRecords,
     };
+  }
+
+  private isBulkLot(po?: PurchaseOrder | null): boolean {
+    return po?.purchaseMode === 'bulk';
+  }
+
+  private async assertBulkLot(
+    purchaseOrder: PurchaseOrder,
+    requestedBirds: number,
+    deadKg: number,
+    creditBirds = 0,
+    creditKg = 0,
+  ) {
+    if (!(Number(deadKg) > 0)) {
+      throw new BadRequestException('Dead weight in kg is required for bulk lot mortality');
+    }
+    const remainingKg = Number(purchaseOrder.remainingWeight ?? purchaseOrder.totalWeight ?? 0) + Number(creditKg || 0);
+    if (deadKg > remainingKg + 0.001) {
+      throw new BadRequestException(`Dead weight exceeds remaining ${remainingKg.toFixed(2)} kg on this bulk lot`);
+    }
+    const remainingBirds = purchaseOrder.remainingBirds != null
+      ? Number(purchaseOrder.remainingBirds) + Number(creditBirds || 0)
+      : null;
+    const died = Math.floor(Number(requestedBirds) || 0);
+    if (remainingBirds != null && died > remainingBirds) {
+      throw new BadRequestException(
+        `Cannot record ${died} birds died. Bulk lot has only ${remainingBirds} birds remaining.`,
+      );
+    }
+  }
+
+  private async applyBulkMortality(purchase: PurchaseOrder, deadKg: number, diedBirds: number): Promise<void> {
+    const remainingKg = Number(purchase.remainingWeight ?? purchase.totalWeight ?? 0);
+    if (deadKg > remainingKg + 0.001) {
+      throw new BadRequestException(`Dead weight exceeds remaining ${remainingKg.toFixed(2)} kg`);
+    }
+    const remainingBirds = purchase.remainingBirds != null ? Number(purchase.remainingBirds) : null;
+    if (remainingBirds != null && diedBirds > remainingBirds) {
+      throw new BadRequestException(`Died birds exceed remaining ${remainingBirds}`);
+    }
+    purchase.remainingWeight = Math.max(0, remainingKg - deadKg);
+    if (remainingBirds != null) {
+      purchase.remainingBirds = Math.max(0, remainingBirds - diedBirds);
+    }
+    await this.purchaseOrderRepository.update(purchase.id, {
+      remainingWeight: purchase.remainingWeight,
+      remainingBirds: purchase.remainingBirds,
+    });
+  }
+
+  private async revertBulkMortality(purchase: PurchaseOrder, deadKg: number, diedBirds: number): Promise<void> {
+    const remainingKg = Number(purchase.remainingWeight ?? 0) + Number(deadKg || 0);
+    const cap = Number(purchase.totalWeight || remainingKg);
+    purchase.remainingWeight = Math.min(cap, remainingKg);
+    if (purchase.remainingBirds != null || purchase.totalBirds != null) {
+      const restored = Number(purchase.remainingBirds ?? 0) + Number(diedBirds || 0);
+      const birdCap = purchase.totalBirds != null ? Number(purchase.totalBirds) : restored;
+      purchase.remainingBirds = Math.min(birdCap, restored);
+    }
+    await this.purchaseOrderRepository.update(purchase.id, {
+      remainingWeight: purchase.remainingWeight,
+      remainingBirds: purchase.remainingBirds,
+    });
   }
 
   private async assertTravelSalesCage(
