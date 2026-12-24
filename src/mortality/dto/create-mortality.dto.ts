@@ -26,10 +26,11 @@ export class CreateMortalityDto {
   @Min(0)
   totalBirdsPurchased!: number;
 
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
-  @Min(1)
-  numberOfBirdsDied!: number;
+  @Min(0)
+  numberOfBirdsDied?: number;
 
   @IsOptional()
   @Type(() => Number)
