@@ -1,6 +1,7 @@
 import { Column, Entity, PrimaryGeneratedColumn, ManyToOne, JoinColumn, OneToMany } from 'typeorm';
 import { Retailer } from '../retailers/retailer.entity';
 import { SalePayment } from './sale-payment.entity';
+import { BirdType, DEFAULT_BIRD_TYPE } from '../common/bird-type';
 
 export type SaleProductType = 'eggs' | 'meat' | 'chicks' | 'other';
 export type PaymentStatusType = 'paid' | 'pending' | 'partial';
@@ -49,6 +50,9 @@ export class Sale {
     enumName: 'sale_product_type',
   })
   productType!: SaleProductType;
+
+  @Column({ name: 'bird_type', type: 'varchar', length: 30, default: DEFAULT_BIRD_TYPE })
+  birdType!: BirdType;
 
   @Column({ type: 'numeric', precision: 14, scale: 2 })
   quantity!: number;
