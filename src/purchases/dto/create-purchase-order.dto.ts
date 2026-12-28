@@ -1,7 +1,7 @@
 import { IsString, IsOptional, IsDateString, IsArray, ValidateNested, MaxLength, IsEnum, IsNumber, IsIn } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { PurchaseStatus, PurchasePaymentStatus, PurchaseMode } from '../entities/purchase-order.entity';
-import { BIRD_TYPES, BirdType } from '../../common/bird-type';
+import { BIRD_TYPES, BirdType, normalizeBirdType } from '../../common/bird-type';
 
 export class CreatePurchaseOrderItemDto {
   @IsString()
@@ -86,6 +86,7 @@ export class CreatePurchaseOrderDto {
   vehicleId?: string;
 
   @IsOptional()
+  @Transform(({ value }) => (value == null || value === '' ? value : normalizeBirdType(value)))
   @IsIn([...BIRD_TYPES])
   birdType?: BirdType;
 

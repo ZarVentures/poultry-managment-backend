@@ -1,4 +1,5 @@
 import { Entity, PrimaryGeneratedColumn, Column } from 'typeorm';
+import { BirdType, DEFAULT_BIRD_TYPE } from '../common/bird-type';
 
 @Entity('godown_inward_entries')
 export class GodownInwardEntry {
@@ -13,6 +14,9 @@ export class GodownInwardEntry {
 
   @Column({ name: 'purchase_invoice_no', type: 'varchar', length: 50, nullable: true })
   purchaseInvoiceNo?: string;
+
+  @Column({ name: 'bird_type', type: 'varchar', length: 30, default: DEFAULT_BIRD_TYPE })
+  birdType!: BirdType;
 
 
   @Column({ name: 'supplier_name', type: 'varchar', length: 150, nullable: true })

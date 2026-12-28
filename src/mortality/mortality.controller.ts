@@ -23,8 +23,9 @@ export class MortalityController {
   getStats(
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
+    @Query('birdType') birdType?: string,
   ) {
-    return this.mortalityService.getStats(startDate, endDate);
+    return this.mortalityService.getStats(startDate, endDate, birdType);
   }
 
   @Get(':id')

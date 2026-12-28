@@ -9,6 +9,7 @@ import { GodownMortality } from '../godown/godown-mortality.entity';
 import { GodownService } from '../godown/godown.service';
 import { CagesService } from '../cages/cages.service';
 import { TenantContextService } from '../tenants/tenant-context.service';
+import { DEFAULT_BIRD_TYPE, normalizeBirdType } from '../common/bird-type';
 
 @Injectable()
 export class MortalityService {
@@ -72,7 +73,11 @@ export class MortalityService {
     const died = Number(createMortalityDto.numberOfBirdsDied) || 0;
     const isBulkLot = this.isBulkLot(purchaseOrder);
     if (source === 'godown') {
-      await this.assertGodownBirdsAvailable(died);
+      await this.assertGodownBirdsAvailable(
+        died,
+        0,
+        normalizeBirdType(createMortalityDto.birdType || DEFAULT_BIRD_TYPE),
+      );
     }
     if (source === 'travel_sales') {
       if (isBulkLot && purchaseOrder) {
@@ -82,9 +87,14 @@ export class MortalityService {
       }
     }
 
+    const birdType = source === 'travel_sales' && purchaseOrder
+      ? normalizeBirdType(purchaseOrder.birdType)
+      : normalizeBirdType(createMortalityDto.birdType || DEFAULT_BIRD_TYPE);
+
     const mortality = this.mortalityRepository.create({
       ...createMortalityDto,
       source,
+      birdType,
       purchaseInvoiceNo: invoiceNo || 'N/A',
       farmerName: createMortalityDto.farmerName || 'N/A',
       cause: createMortalityDto.cause || '',
@@ -143,6 +153,7 @@ export class MortalityService {
     const previousDeadWeight = Number(mortality.weightOfDeadBirds) || 0;
     const previousCage = mortality.cageIdNumber;
     const previousPurchaseOrderId = mortality.purchaseOrderId;
+    const previousBirdType = normalizeBirdType(mortality.birdType);
 
     // If purchase invoice changed, update the relation
     if (updateMortalityDto.purchaseInvoiceNo && 
@@ -179,9 +190,24 @@ export class MortalityService {
     const previousWasBulk = this.isBulkLot(previousPo) || (previousCage || '').toUpperCase() === 'BULK';
     const nextIsBulk = this.isBulkLot(nextPo);
 
+    if (mortality.source === 'travel_sales' && nextPo) {
+      mortality.birdType = normalizeBirdType(nextPo.birdType);
+    } else if (updateMortalityDto.birdType) {
+      mortality.birdType = normalizeBirdType(updateMortalityDto.birdType);
+    } else if (!mortality.birdType) {
+      mortality.birdType = DEFAULT_BIRD_TYPE;
+    }
+
     if (mortality.source === 'godown') {
-      const creditBack = previousSource === 'godown' ? previousBirds : 0;
-      await this.assertGodownBirdsAvailable(Number(mortality.numberOfBirdsDied) || 0, creditBack);
+      const creditBack =
+        previousSource === 'godown' && previousBirdType === normalizeBirdType(mortality.birdType)
+          ? previousBirds
+          : 0;
+      await this.assertGodownBirdsAvailable(
+        Number(mortality.numberOfBirdsDied) || 0,
+        creditBack,
+        normalizeBirdType(mortality.birdType),
+      );
     }
     if (mortality.source === 'travel_sales') {
       if (nextIsBulk && nextPo) {
@@ -269,7 +295,7 @@ export class MortalityService {
     await this.mortalityRepository.remove(mortality);
   }
 
-  async getStats(startDate?: string, endDate?: string) {
+  async getStats(startDate?: string, endDate?: string, birdType?: string) {
     const query = this.mortalityRepository.createQueryBuilder('mortality');
 
     this.applyTenantMortality(query);
@@ -280,6 +306,9 @@ export class MortalityService {
     }
     if (endDate) {
       query.andWhere('mortality.purchaseDate <= :endDate', { endDate });
+    }
+    if (birdType && birdType !== 'all') {
+      query.andWhere('mortality.birdType = :birdType', { birdType: normalizeBirdType(birdType) });
     }
 
     const mortalities = await query.getMany();
@@ -303,6 +332,9 @@ export class MortalityService {
     }
     if (endDate) {
       godownQuery.andWhere('gm.mortalityDate <= :endDate', { endDate });
+    }
+    if (birdType && birdType !== 'all') {
+      godownQuery.andWhere('gm.birdType = :gmBirdType', { gmBirdType: normalizeBirdType(birdType) });
     }
     const godownMortalities = await godownQuery.getMany();
     const godownDeaths = godownMortalities.reduce(
@@ -442,21 +474,30 @@ export class MortalityService {
     }
   }
 
-  private async assertGodownBirdsAvailable(requestedBirds: number, creditBack = 0) {
+  private async assertGodownBirdsAvailable(requestedBirds: number, creditBack = 0, birdType?: string) {
     const requested = Math.floor(Number(requestedBirds) || 0);
     if (requested <= 0) {
       throw new BadRequestException('Number of birds died must be greater than 0');
     }
 
     const summary = await this.godownService.getSummary();
-    const available = Math.max(0, (Number(summary.currentStock) || 0) + (Number(creditBack) || 0));
+    const type = birdType ? normalizeBirdType(birdType) : undefined;
+    const typedStock = type
+      ? (summary.byType || []).find((row: { birdType?: string; birds?: number }) => normalizeBirdType(row.birdType) === type)?.birds
+      : undefined;
+    const baseStock = typedStock != null ? Number(typedStock) : (Number(summary.currentStock) || 0);
+    const available = Math.max(0, baseStock + (Number(creditBack) || 0));
 
     if (available <= 0) {
-      throw new BadRequestException('Cannot record godown mortality. Godown has 0 birds in stock.');
+      throw new BadRequestException(
+        type
+          ? `Cannot record godown mortality. ${type} stock in godown is 0.`
+          : 'Cannot record godown mortality. Godown has 0 birds in stock.',
+      );
     }
     if (requested > available) {
       throw new BadRequestException(
-        `Cannot record ${requested} birds died. Only ${available} birds available in godown.`,
+        `Cannot record ${requested} birds died. Only ${available} birds available in godown${type ? ` for ${type}` : ''}.`,
       );
     }
   }
@@ -468,6 +509,7 @@ export class MortalityService {
       weightOfDeadBirds: mortality.weightOfDeadBirds != null ? Number(mortality.weightOfDeadBirds) : undefined,
       reason: mortality.cause || undefined,
       notes: mortality.notes || undefined,
+      birdType: normalizeBirdType(mortality.birdType),
       tenantId: this.getTenantId() ?? undefined,
     };
 

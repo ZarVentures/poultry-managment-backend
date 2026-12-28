@@ -1,5 +1,6 @@
 import { Entity, PrimaryGeneratedColumn, Column, ManyToOne, JoinColumn } from 'typeorm';
 import { GodownInwardEntry } from './godown-inward.entity';
+import { BirdType, DEFAULT_BIRD_TYPE } from '../common/bird-type';
 
 @Entity('godown_mortality')
 export class GodownMortality {
@@ -8,6 +9,9 @@ export class GodownMortality {
 
   @Column({ name: 'mortality_date', type: 'date' })
   mortalityDate!: string;
+
+  @Column({ name: 'bird_type', type: 'varchar', length: 30, default: DEFAULT_BIRD_TYPE })
+  birdType!: BirdType;
 
   @Column({ name: 'godown_inward_id', type: 'bigint', nullable: true })
   godownInwardId?: string;

@@ -101,8 +101,9 @@ export class ReportsController {
     @Query('page') page?: number,
     @Query('limit') limit?: number,
     @Query('sortBy') sortBy?: string,
+    @Query('birdType') birdType?: string,
   ) {
-    return this.reportsService.getOutstandingReport(page, limit, sortBy);
+    return this.reportsService.getOutstandingReport(page, limit, sortBy, birdType);
   }
 
   @Get('collection')
@@ -113,8 +114,9 @@ export class ReportsController {
     @Query('mode') mode?: string,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
+    @Query('birdType') birdType?: string,
   ) {
-    return this.reportsService.getCollectionReport({ startDate, endDate, mode, page, limit });
+    return this.reportsService.getCollectionReport({ startDate, endDate, mode, page, limit, birdType });
   }
 
   @Get('godown-sales')

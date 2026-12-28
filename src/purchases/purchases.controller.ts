@@ -71,8 +71,9 @@ export class PurchasesController {
     @Query('status') status?: string,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
+    @Query('birdType') birdType?: string,
   ) {
-    return this.purchasesService.findAll(startDate, endDate, supplier, status, page, limit);
+    return this.purchasesService.findAll(startDate, endDate, supplier, status, page, limit, birdType);
   }
 
   @Get('invoices/list')

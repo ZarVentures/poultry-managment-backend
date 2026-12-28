@@ -1,5 +1,6 @@
 import { Entity, PrimaryGeneratedColumn, Column, OneToMany } from 'typeorm';
 import { GodownSalePayment } from './godown-sale-payment.entity';
+import { BirdType, DEFAULT_BIRD_TYPE } from '../../common/bird-type';
 
 @Entity('godown_sales')
 export class GodownSale {
@@ -14,6 +15,9 @@ export class GodownSale {
 
   @Column({ name: 'invoice_number', type: 'varchar', length: 50, nullable: true })
   invoiceNumber?: string;
+
+  @Column({ name: 'bird_type', type: 'varchar', length: 30, default: DEFAULT_BIRD_TYPE })
+  birdType!: BirdType;
 
   @Column({ name: 'customer_name', type: 'varchar', length: 150 })
   customerName!: string;

@@ -1,5 +1,6 @@
 import { Column, Entity, PrimaryGeneratedColumn, ManyToOne, JoinColumn } from 'typeorm';
 import { PurchaseOrder } from '../purchases/entities/purchase-order.entity';
+import { BirdType, DEFAULT_BIRD_TYPE } from '../common/bird-type';
 
 @Entity({ name: 'mortalities' })
 export class Mortality {
@@ -54,6 +55,9 @@ export class Mortality {
 
   @Column({ name: 'source', type: 'varchar', length: 30, default: 'travel_sales' })
   source!: 'godown' | 'travel_sales';
+
+  @Column({ name: 'bird_type', type: 'varchar', length: 30, default: DEFAULT_BIRD_TYPE })
+  birdType!: BirdType;
 
   @Column({ name: 'godown_mortality_id', type: 'bigint', nullable: true })
   godownMortalityId?: string;

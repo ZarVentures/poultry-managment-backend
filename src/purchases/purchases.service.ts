@@ -201,7 +201,8 @@ export class PurchasesService {
     supplier?: string,
     status?: string,
     page?: number,
-    limit?: number
+    limit?: number,
+    birdType?: string,
   ): Promise<any> {
     const query = this.purchaseOrderRepository.createQueryBuilder('po')
       .leftJoinAndSelect('po.items', 'items')
@@ -219,6 +220,9 @@ export class PurchasesService {
       } else {
         query.andWhere('po.purchasePaymentStatus = :status', { status });
       }
+    }
+    if (birdType && birdType !== 'all') {
+      query.andWhere('po.birdType = :birdType', { birdType });
     }
 
     if (page && limit) {
@@ -244,6 +248,9 @@ export class PurchasesService {
         } else {
           summaryQuery.andWhere('po.purchasePaymentStatus = :status', { status });
         }
+      }
+      if (birdType && birdType !== 'all') {
+        summaryQuery.andWhere('po.birdType = :birdType', { birdType });
       }
 
       const summary = await summaryQuery.getRawOne();
