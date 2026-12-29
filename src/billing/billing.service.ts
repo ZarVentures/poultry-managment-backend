@@ -16,6 +16,7 @@ import { BirdReturn } from '../sales/entities/bird-return.entity';
 import { VehicleBirdReturn } from '../sales/entities/vehicle-bird-return.entity';
 import { getTodayIST, normalizeToIST } from '../common/date-utils';
 import { TenantContextService } from '../tenants/tenant-context.service';
+import { DEFAULT_BIRD_TYPE, normalizeBirdType } from '../common/bird-type';
 //import { Farmer } from '../farmers/farmer.entity';
 
 @Injectable()
@@ -126,7 +127,12 @@ export class BillingService {
     return Number(r.refundAmount || 0) || Number(r.adjustmentAmount || 0);
   }
 
-  private toReturnLedgerEntry(partyId: string, r: BirdReturn | VehicleBirdReturn, prefix: string) {
+  private toReturnLedgerEntry(
+    partyId: string,
+    r: BirdReturn | VehicleBirdReturn,
+    prefix: string,
+    birdType?: string,
+  ) {
     const amount = this.returnImpactAmount(r);
     return {
       id: `${prefix}-${r.id}`,
@@ -140,6 +146,7 @@ export class BillingService {
       createdAt: r.createdAt,
       totalBirds: Number(r.numberOfBirdsReturned || 0),
       totalWeight: Number(r.weightReturned || 0),
+      birdType: normalizeBirdType(birdType),
     };
   }
 
@@ -392,6 +399,7 @@ export class BillingService {
       const purchaseOrders = await purchaseQuery.getMany();
 
       for (const po of purchaseOrders) {
+        const birdType = normalizeBirdType(po.birdType);
         // 1. Add Purchase Order as a CREDIT entry (what we owe them increases)
         dynamicEntries.push({
           id: `po-${po.id}`,
@@ -403,6 +411,7 @@ export class BillingService {
           balance: 0,
           date: this.toLedgerDate(po.orderDate),
           createdAt: po.createdAt,
+          birdType,
         });
 
         // 2. Add each Purchase Order Payment as a DEBIT entry (what we owe them decreases)
@@ -418,6 +427,7 @@ export class BillingService {
             balance: 0,
             date: payDate,
             createdAt: pay.createdAt,
+            birdType,
           });
         }
       }
@@ -468,7 +478,12 @@ export class BillingService {
       this.applyTenant(saleQuery, 'sale');
       const sales = await saleQuery.getMany();
 
+      const saleTypeById = new Map(
+        sales.map((s) => [String(s.id), normalizeBirdType(s.birdType)]),
+      );
+
       for (const sale of sales) {
+        const birdType = normalizeBirdType(sale.birdType);
         const restored = this.saleAmountDue(sale) + (vehicleReturnImpact[String(sale.id)] || 0);
         dynamicEntries.push({
           id: `sale-${sale.id}`,
@@ -480,6 +495,7 @@ export class BillingService {
           balance: 0,
           date: this.toLedgerDate(sale.saleDate),
           createdAt: sale.createdAt,
+          birdType,
         });
 
         for (const pay of sale.payments || []) {
@@ -494,6 +510,7 @@ export class BillingService {
             balance: 0,
             date: payDate,
             createdAt: pay.createdAt,
+            birdType,
           });
         }
       }
@@ -510,7 +527,12 @@ export class BillingService {
       this.applyTenant(godownQuery, 'gs');
       const godownSales = await godownQuery.getMany();
 
+      const godownTypeById = new Map(
+        godownSales.map((s) => [String(s.id), normalizeBirdType(s.birdType)]),
+      );
+
       for (const gs of godownSales) {
+        const birdType = normalizeBirdType(gs.birdType);
         const saleDate = this.toLedgerDate(gs.saleDate);
         const restored = Number(gs.totalAmount || 0) + (godownReturnImpact[String(gs.id)] || 0);
         dynamicEntries.push({
@@ -523,6 +545,7 @@ export class BillingService {
           balance: 0,
           date: saleDate,
           createdAt: gs.createdAt,
+          birdType,
         });
 
         for (const pay of gs.payments || []) {
@@ -537,15 +560,26 @@ export class BillingService {
             balance: 0,
             date: payDate,
             createdAt: pay.createdAt,
+            birdType,
           });
         }
       }
 
       for (const r of vehicleReturns) {
-        dynamicEntries.push(this.toReturnLedgerEntry(partyId, r, 'vret'));
+        dynamicEntries.push(this.toReturnLedgerEntry(
+          partyId,
+          r,
+          'vret',
+          saleTypeById.get(String(r.saleId)),
+        ));
       }
       for (const r of godownReturns) {
-        dynamicEntries.push(this.toReturnLedgerEntry(partyId, r, 'gret'));
+        dynamicEntries.push(this.toReturnLedgerEntry(
+          partyId,
+          r,
+          'gret',
+          godownTypeById.get(String(r.saleId)),
+        ));
       }
 
       const returnKeys = new Set(
@@ -597,6 +631,7 @@ export class BillingService {
       totalBirds: Number((entry as any).totalBirds || (entry as any).numberOfBirdsReturned || 0),
       totalWeight: Number((entry as any).totalWeight || (entry as any).weightReturned || 0),
       ratePerKg: Number((entry as any).ratePerKg || 0),
+      birdType: normalizeBirdType((entry as any).birdType) || DEFAULT_BIRD_TYPE,
     })) as unknown as BillingLedger[];
   }
 
@@ -727,8 +762,9 @@ export class BillingService {
     };
   }
 
-  async getCompanyReport(fromDate?: string, toDate?: string) {
+  async getCompanyReport(fromDate?: string, toDate?: string, birdType?: string) {
     try {
+      const typeFilter = birdType && birdType !== 'all' ? normalizeBirdType(birdType) : null;
       const applyRange = (query: any, column: string) => {
         if (fromDate) query.andWhere(`${column} >= :fromDate`, { fromDate });
         if (toDate) query.andWhere(`${column} <= :toDate`, { toDate });
@@ -738,16 +774,19 @@ export class BillingService {
         .leftJoinAndSelect('sale.retailer', 'retailer');
       this.applyTenant(salesQuery, 'sale');
       applyRange(salesQuery, 'sale.saleDate');
+      if (typeFilter) salesQuery.andWhere('sale.birdType = :birdType', { birdType: typeFilter });
       const sales = await salesQuery.getMany();
 
       const godownQuery = this.godownSaleRepo.createQueryBuilder('gs');
       this.applyTenant(godownQuery, 'gs');
       applyRange(godownQuery, 'gs.saleDate');
+      if (typeFilter) godownQuery.andWhere('gs.birdType = :birdType', { birdType: typeFilter });
       const godownSales = await godownQuery.getMany();
 
       const purchasesQuery = this.purchaseRepo.createQueryBuilder('po');
       this.applyTenant(purchasesQuery, 'po');
       applyRange(purchasesQuery, 'po.orderDate');
+      if (typeFilter) purchasesQuery.andWhere('po.birdType = :birdType', { birdType: typeFilter });
       const purchases = await purchasesQuery.getMany();
 
       const expensesQuery = this.expenseRepo.createQueryBuilder('exp');

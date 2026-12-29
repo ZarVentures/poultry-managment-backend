@@ -12,6 +12,8 @@ import { CagesService } from '../cages/cages.service';
 import { TenantContextService } from '../tenants/tenant-context.service';
 import { normalizeToIST } from '../common/date-utils';
 import { derivePaymentStatus } from '../common/payment-status.util';
+import { PurchaseOrder } from '../purchases/entities/purchase-order.entity';
+import { BIRD_TYPES, DEFAULT_BIRD_TYPE, normalizeBirdType } from '../common/bird-type';
 
 @Injectable()
 export class GodownService {
@@ -30,6 +32,8 @@ export class GodownService {
     private birdReturnRepo: Repository<BirdReturn>,
     @InjectRepository(Mortality)
     private farmMortalityRepo: Repository<Mortality>,
+    @InjectRepository(PurchaseOrder)
+    private purchaseOrderRepository: Repository<PurchaseOrder>,
     private readonly cagesService: CagesService,
     private readonly tenantContext: TenantContextService,
   ) { }
@@ -393,6 +397,10 @@ export class GodownService {
       entryData.inwardNo = await this.generateInwardNumber();
     }
 
+    const birdType = normalizeBirdType(entryData.birdType);
+    await this.assertPurchaseBillMatchesBirdType(entryData.purchaseInvoiceNo, birdType);
+    entryData.birdType = birdType;
+
     if (actualWeight) entryData.actualWeight = parseFloat(actualWeight);
     if (weightLoss) entryData.weightLoss = parseFloat(weightLoss);
     // If godownInwardWeight is provided, it's the final stock weight
@@ -484,6 +492,16 @@ export class GodownService {
     if (weightLoss !== undefined) updateData.weightLoss = parseFloat(weightLoss);
     if (godownInwardWeight !== undefined) updateData.totalWeight = parseFloat(godownInwardWeight);
 
+    const existing = await this.inwardRepo.findOne({ where: this.tenantWhere({ id }) });
+    const birdType = data.birdType != null
+      ? normalizeBirdType(data.birdType)
+      : normalizeBirdType(existing?.birdType || DEFAULT_BIRD_TYPE);
+    updateData.birdType = birdType;
+    await this.assertPurchaseBillMatchesBirdType(
+      updateData.purchaseInvoiceNo ?? existing?.purchaseInvoiceNo,
+      birdType,
+    );
+
     await this.inwardRepo.update(id, updateData);
 
     // Re-link / update cages associated with this inward entry
@@ -531,6 +549,25 @@ export class GodownService {
 
   async removeInward(id: string) {
     await this.inwardRepo.delete(id);
+  }
+
+  private async findPurchaseByBillNo(orderNumber?: string): Promise<PurchaseOrder | null> {
+    if (!orderNumber?.trim()) return null;
+    return this.purchaseOrderRepository.findOne({
+      where: this.tenantWhere({ orderNumber: orderNumber.trim() }),
+    });
+  }
+
+  private async assertPurchaseBillMatchesBirdType(billNo: string | undefined, birdType: string): Promise<void> {
+    const purchase = await this.findPurchaseByBillNo(billNo);
+    if (!purchase) return;
+    const poType = normalizeBirdType(purchase.birdType);
+    const inwardType = normalizeBirdType(birdType);
+    if (poType !== inwardType) {
+      throw new BadRequestException(
+        `Purchase bill ${purchase.orderNumber} is ${poType}, not ${inwardType}`,
+      );
+    }
   }
 
   private async generateInwardNumber(): Promise<string> {
@@ -631,6 +668,7 @@ export class GodownService {
       'paymentMode',
       'amountReceived',
       'notes',
+      'birdType',
     ] as const;
     const out: Record<string, any> = {};
     for (const key of keys) {
@@ -684,6 +722,9 @@ export class GodownService {
       0;
     rest.paymentStatus = derivePaymentStatus(dueEarly, totalPaymentMadeEarly);
     this.assertRequiredSaleFields({ ...rest, payments });
+    const birdType = normalizeBirdType(rest.birdType);
+    await this.assertPurchaseBillMatchesBirdType(rest.purchaseBillNo, birdType);
+    rest.birdType = birdType;
     const saleData = this.pickSaleColumns(rest);
     if (saleData.saleDate) {
       saleData.saleDate = normalizeToIST(String(saleData.saleDate));
@@ -808,6 +849,11 @@ export class GodownService {
       0;
     rest.paymentStatus = derivePaymentStatus(dueEarly, totalPaymentMadeEarly);
     this.assertRequiredSaleFields({ ...rest, payments });
+    const birdType = rest.birdType != null
+      ? normalizeBirdType(rest.birdType)
+      : normalizeBirdType(existing?.birdType || DEFAULT_BIRD_TYPE);
+    await this.assertPurchaseBillMatchesBirdType(rest.purchaseBillNo, birdType);
+    rest.birdType = birdType;
     const validData = this.pickSaleColumns(rest);
     if (validData.saleDate) {
       validData.saleDate = normalizeToIST(String(validData.saleDate));
@@ -1054,6 +1100,31 @@ export class GodownService {
       .filter((entry) => entry.movementType === 'RETURN')
       .reduce((sum, entry) => sum + this.n(entry.weightIn), 0);
 
+    const byTypeMap = new Map<string, { birds: number; weight: number }>();
+    for (const entry of ledgerEntries) {
+      if (entry.affectsStock === false) continue;
+      const type = normalizeBirdType(entry.birdType);
+      const cur = byTypeMap.get(type) || { birds: 0, weight: 0 };
+      cur.birds += this.n(entry.birdsIn) - this.n(entry.birdsOut);
+      cur.weight += this.n(entry.stockWeightIn) - this.n(entry.stockWeightOut);
+      byTypeMap.set(type, cur);
+    }
+    const byType = BIRD_TYPES.map((birdType) => {
+      const row = byTypeMap.get(birdType) || { birds: 0, weight: 0 };
+      const birds = Math.max(0, Math.round(row.birds));
+      const weight = birds <= 0
+        ? 0
+        : avgKgPerBird > 0
+          ? this.round2(birds * avgKgPerBird)
+          : this.round2(Math.max(0, row.weight));
+      return {
+        birdType,
+        birds,
+        weight,
+        value: this.round2(weight * inwardRate),
+      };
+    });
+
     return {
       totalInward: totalInwardBirds,
       totalSold: totalSoldBirds,
@@ -1070,6 +1141,7 @@ export class GodownService {
       currentValue,
       avgWeight: this.round2(avgKgPerBird),
       avgRate: this.round2(inwardRate),
+      byType,
     };
   }
 
@@ -1085,11 +1157,15 @@ export class GodownService {
     endDate?: string;
     type?: string;
     search?: string;
+    birdType?: string;
   }) {
     const startDate = filters?.startDate || undefined;
     const endDate = filters?.endDate || undefined;
     const typeFilter = (filters?.type || 'all').toLowerCase();
     const search = (filters?.search || '').trim().toLowerCase();
+    const birdTypeFilter = filters?.birdType && filters.birdType !== 'all'
+      ? normalizeBirdType(filters.birdType)
+      : '';
 
     const tenantId = this.getTenantId();
     const where: any = {};
@@ -1143,6 +1219,7 @@ export class GodownService {
       ratePerKg?: number;
       amount?: number;
       notes?: string;
+      birdType?: string;
       affectsStock?: boolean;
       billedKg?: number | null;
       weighedKg?: number | null;
@@ -1166,6 +1243,18 @@ export class GodownService {
     const averages = this.inwardAverages(inwards, endLimit);
     const avgKgPerBird = averages.avgWeight;
     const avgRate = averages.avgRate;
+
+    const saleTypeById = new Map(
+      sales.map((s) => [String(s.id), normalizeBirdType(s.birdType)]),
+    );
+    const inwardTypeById = new Map(
+      inwards.map((e) => [String(e.id), normalizeBirdType(e.birdType)]),
+    );
+    const inwardTypeByBill = new Map(
+      inwards
+        .filter((e) => e.purchaseInvoiceNo)
+        .map((e) => [String(e.purchaseInvoiceNo).trim().toLowerCase(), normalizeBirdType(e.birdType)]),
+    );
 
     const movements: Movement[] = [];
 
@@ -1197,6 +1286,7 @@ export class GodownService {
         costKg: expectedKg,
         costValue,
         notes: e.notes,
+        birdType: normalizeBirdType(e.birdType),
       });
     }
 
@@ -1230,6 +1320,7 @@ export class GodownService {
           ? `${s.notes || ''} | Includes ${adj.birds} birds later returned`.trim()
           : s.notes,
         billedKg,
+        birdType: normalizeBirdType(s.birdType),
       });
     }
 
@@ -1269,6 +1360,7 @@ export class GodownService {
         amount: r.refundAmount != null ? Number(r.refundAmount) : undefined,
         notes: noteParts.join(' | '),
         affectsStock: processed,
+        birdType: saleTypeById.get(String(r.saleId)) || DEFAULT_BIRD_TYPE,
       });
     }
 
@@ -1309,6 +1401,11 @@ export class GodownService {
         ratePerKg: rate != null && Number.isFinite(rate) ? rate : undefined,
         amount: amount != null && Number.isFinite(amount) ? amount : undefined,
         notes: linked?.notes || m.notes || m.reason,
+        birdType:
+          normalizeBirdType(m.birdType)
+          || (m.godownInwardId ? inwardTypeById.get(String(m.godownInwardId)) : undefined)
+          || normalizeBirdType(linked?.birdType)
+          || normalizeBirdType(m.godownInward?.birdType),
       });
     }
 
@@ -1339,6 +1436,10 @@ export class GodownService {
         ratePerKg: m.ratePerKg != null ? Number(m.ratePerKg) : undefined,
         amount: m.amount != null ? Number(m.amount) : undefined,
         notes: m.notes || m.cause,
+        birdType:
+          normalizeBirdType(m.birdType)
+          || inwardTypeByBill.get(String(m.purchaseInvoiceNo || '').trim().toLowerCase())
+          || DEFAULT_BIRD_TYPE,
       });
     }
 
@@ -1352,11 +1453,14 @@ export class GodownService {
 
     const start = startDate ? (this.ymd(startDate) || undefined) : undefined;
     const end = endDate ? (this.ymd(endDate) || undefined) : undefined;
+    const matchesBirdType = (m: Movement) =>
+      !birdTypeFilter || normalizeBirdType(m.birdType) === birdTypeFilter;
 
     let openingBirds = 0;
     let openingWeight = 0;
     for (const m of movements) {
       if (m.affectsStock === false) continue;
+      if (!matchesBirdType(m)) continue;
       if (start && m.date < start) {
         openingBirds += m.birdsIn - m.birdsOut;
         openingWeight += m.stockWeightIn - m.stockWeightOut;
@@ -1375,6 +1479,10 @@ export class GodownService {
       );
     }
 
+    if (birdTypeFilter) {
+      periodMovements = periodMovements.filter((m) => matchesBirdType(m));
+    }
+
     if (search) {
       periodMovements = periodMovements.filter((m) => {
         const hay = [
@@ -1384,6 +1492,7 @@ export class GodownService {
           m.notes,
           m.referenceType,
           m.movementType,
+          m.birdType,
         ]
           .filter(Boolean)
           .join(' ')
@@ -1480,6 +1589,8 @@ export class GodownService {
           billedKg: m.billedKg,
         }),
         notes: m.notes || null,
+        birdType: normalizeBirdType(m.birdType),
+        affectsStock: m.affectsStock !== false,
         runningBirds,
         runningWeight: Number(runningWeight.toFixed(2)),
       };
@@ -1512,6 +1623,7 @@ export class GodownService {
     let negativeStock = false;
     for (const m of movements) {
       if (m.affectsStock === false) continue;
+      if (!matchesBirdType(m)) continue;
       scanBirds += m.birdsIn - m.birdsOut;
       if (scanBirds < -0.001) negativeStock = true;
       if (end && m.date > end) continue;

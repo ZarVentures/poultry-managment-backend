@@ -1,6 +1,7 @@
-import { IsString, IsOptional, IsDateString, IsEnum, MaxLength, IsArray, ValidateNested, IsNumber } from 'class-validator';
-import { Type } from 'class-transformer';
+import { IsString, IsOptional, IsDateString, IsEnum, MaxLength, IsArray, ValidateNested, IsNumber, IsIn } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
 import { SaleProductType, PaymentStatusType, SaleModeType } from '../sale.entity';
+import { BIRD_TYPES, BirdType, normalizeBirdType } from '../../common/bird-type';
 
 export class CreateSalePaymentDto {
   @IsString()
@@ -64,6 +65,11 @@ export class CreateSaleDto {
 
   @IsEnum(['eggs', 'meat', 'chicks', 'other'])
   productType!: SaleProductType;
+
+  @IsOptional()
+  @Transform(({ value }) => (value == null || value === '' ? value : normalizeBirdType(value)))
+  @IsIn([...BIRD_TYPES])
+  birdType?: BirdType;
 
   @IsOptional()
   @IsString()

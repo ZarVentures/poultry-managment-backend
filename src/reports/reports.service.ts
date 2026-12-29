@@ -18,6 +18,7 @@ import { GodownMortality } from '../godown/godown-mortality.entity';
 import { TenantContextService } from '../tenants/tenant-context.service';
 import { BalanceSheetService } from './balance-sheet.service';
 import { GodownService } from '../godown/godown.service';
+import { normalizeBirdType } from '../common/bird-type';
 
 @Injectable()
 export class ReportsService {
@@ -194,6 +195,7 @@ export class ReportsService {
       summary,
       purchases: purchases.map(p => ({
         ...p,
+        birdType: p.birdType || 'broiler',
         totalBirds: (p.cages || []).reduce((s, c: any) => s + (parseInt(c.numberOfBirds) || 0), 0),
       })),
       dateRange: { startDate, endDate },
@@ -268,12 +270,13 @@ export class ReportsService {
         totalWeight: p.totalWeight,
         mortalityDeduction: parseFloat(p.mortalityDeduction as any) || 0,
         netAmount: p.netAmount,
+        birdType: p.birdType || 'broiler',
       })),
       dateRange: { startDate, endDate },
     };
   }
 
-  async getProfitLossReport(startDate?: string, endDate?: string) {
+  async getProfitLossReport(startDate?: string, endDate?: string, birdType?: string) {
     const whereClausePurchase: any = {};
     const whereClauseSale: any = {};
     const whereClauseExpense: any = {};
@@ -285,9 +288,13 @@ export class ReportsService {
     if (saleRange) whereClauseSale.saleDate = saleRange;
     if (expenseRange) whereClauseExpense.expenseDate = expenseRange;
 
-    const purchases = await this.purchaseRepository.find({ where: this.tenantWhere(whereClausePurchase) });
-    const sales = await this.saleRepository.find({ where: this.tenantWhere(whereClauseSale) });
-    const godownSales = await this.godownSaleRepository.find({ where: this.tenantWhere(whereClauseSale) });
+    const typeFilter = birdType && birdType !== 'all' ? normalizeBirdType(birdType) : null;
+    const matchesType = (row: { birdType?: string | null }) =>
+      !typeFilter || normalizeBirdType(row.birdType) === typeFilter;
+
+    let purchases = await this.purchaseRepository.find({ where: this.tenantWhere(whereClausePurchase) });
+    let sales = await this.saleRepository.find({ where: this.tenantWhere(whereClauseSale) });
+    let godownSales = await this.godownSaleRepository.find({ where: this.tenantWhere(whereClauseSale) });
     const expenses = await this.expenseRepository.find({
       where: this.tenantWhere(whereClauseExpense),
       relations: ['expenseCategory']
@@ -298,7 +305,13 @@ export class ReportsService {
     const mortalityWhere: any = {};
     const mortalityRange = this.dateBetween(startDate, endDate);
     if (mortalityRange) mortalityWhere.purchaseDate = mortalityRange;
-    const mortalities = await this.mortalityRepository.find({ where: this.tenantWhere(mortalityWhere) });
+    let mortalities = await this.mortalityRepository.find({ where: this.tenantWhere(mortalityWhere) });
+    if (typeFilter) {
+      purchases = purchases.filter(matchesType);
+      sales = sales.filter(matchesType);
+      godownSales = godownSales.filter(matchesType);
+      mortalities = mortalities.filter(matchesType);
+    }
 
     const poultryRevenue = sales.reduce((sum, s) => sum + parseFloat(s.netAmount as any), 0);
     const godownRevenue = godownSales.reduce((sum, s) => sum + parseFloat((s.totalAmount || 0) as any), 0);
@@ -320,11 +333,12 @@ export class ReportsService {
     const purchaseAsOnWhere: any = {};
     const asOnRange = this.dateBetween('1970-01-01', closingAsOn);
     if (asOnRange) purchaseAsOnWhere.orderDate = asOnRange;
-    const [closing, godownSummary, purchasesAsOn] = await Promise.all([
+    const [closing, godownSummary, purchasesAsOnRaw] = await Promise.all([
       this.balanceSheetService.getInventoryValuation(closingAsOn),
       this.godownService.getSummary(),
       this.purchaseRepository.find({ where: this.tenantWhere(purchaseAsOnWhere) }),
     ]);
+    const purchasesAsOn = typeFilter ? purchasesAsOnRaw.filter(matchesType) : purchasesAsOnRaw;
 
     const inwardAverages = await this.godownService.getInwardAverages(closingAsOn);
     const inwardRate = inwardAverages.avgRate || this.num(closing.godownRate);
@@ -344,7 +358,10 @@ export class ReportsService {
 
     let openingStock = 0;
     if (startDate) {
-      const openingLedger = await this.godownService.getStockLedger({ endDate: this.dayBefore(startDate) });
+      const openingLedger = await this.godownService.getStockLedger({
+        endDate: this.dayBefore(startDate),
+        ...(typeFilter ? { birdType: typeFilter } : {}),
+      });
       const openingRate = this.num(openingLedger?.avgRate) || inwardRate;
       const openingGodown = this.round2(this.num(openingLedger?.closing?.weight) * openingRate);
       const openingValuation = await this.balanceSheetService.getInventoryValuation(this.dayBefore(startDate));
@@ -378,7 +395,11 @@ export class ReportsService {
     const grossProfit = this.round2(totalRevenue - cogs);
     const netProfit = this.round2(grossProfit - totalExpenses);
     const profitMargin = totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0;
-    const periodLedger = await this.godownService.getStockLedger({ startDate, endDate });
+    const periodLedger = await this.godownService.getStockLedger({
+      startDate,
+      endDate,
+      ...(typeFilter ? { birdType: typeFilter } : {}),
+    });
     const recon = periodLedger?.period?.reconciliation;
 
     return {
@@ -533,6 +554,7 @@ export class ReportsService {
       const storedLoss = parseFloat((e.weightLoss || 0) as any) || 0;
       return {
         ...e,
+        birdType: e.birdType || purchase?.birdType || 'broiler',
         birds: e.numberOfBirds || 0,
         weight,
         ratePerKg: rate,
@@ -770,12 +792,16 @@ export class ReportsService {
     };
   }
 
-  async getOutstandingReport(page?: number, limit?: number, sortBy: string = 'outstanding') {
+  async getOutstandingReport(page?: number, limit?: number, sortBy: string = 'outstanding', birdType?: string) {
     const offset = page && limit ? (page - 1) * limit : 0;
     const take = limit ? limit : 1000;
     const tenantId = this.getTenantId();
     const tenantRetailerFilter = tenantId ? `WHERE r.tenant_id = '${tenantId}'` : '';
-    const tenantSalesFilter = tenantId ? `WHERE tenant_id = '${tenantId}'` : '';
+    const typeKey = birdType && birdType !== 'all' ? String(birdType).toLowerCase().replace(/[^a-z]/g, '') : '';
+    const birdTypeFilter = typeKey ? ` AND COALESCE(LOWER(bird_type), 'broiler') = '${typeKey}'` : '';
+    const tenantSalesFilter = tenantId
+      ? `WHERE tenant_id = '${tenantId}'${birdTypeFilter}`
+      : (birdTypeFilter ? `WHERE 1=1${birdTypeFilter}` : '');
 
     const query = `
       SELECT 
@@ -854,8 +880,8 @@ export class ReportsService {
     };
   }
 
-  async getCollectionReport(filters: { startDate?: string; endDate?: string; mode?: string; page?: number; limit?: number }) {
-    const { startDate, endDate, mode, page, limit } = filters;
+  async getCollectionReport(filters: { startDate?: string; endDate?: string; mode?: string; page?: number; limit?: number; birdType?: string }) {
+    const { startDate, endDate, mode, page, limit, birdType } = filters;
     const offset = page && limit ? (page - 1) * limit : 0;
     const take = limit ? limit : 20;
     const tenantId = this.getTenantId();
@@ -874,6 +900,12 @@ export class ReportsService {
         whereClause += ` AND LOWER(payment_mode) = '${modeKey}'`;
       }
     }
+    if (birdType && birdType !== 'all') {
+      const typeKey = String(birdType).toLowerCase().replace(/[^a-z]/g, '');
+      if (typeKey) {
+        whereClause += ` AND COALESCE(LOWER("birdType"), 'broiler') = '${typeKey}'`;
+      }
+    }
 
     const unionQuery = `
       SELECT 
@@ -883,9 +915,11 @@ export class ReportsService {
         payment_mode as "payment_mode",
         amount, created_at,
         'Completed' as status,
-        'Regular' as type
+        'Regular' as type,
+        bird_type as "birdType"
       FROM (
-        SELECT p.id, p.sale_id, s.invoice_number, s.customer_name, p.payment_mode, p.amount, p.created_at
+        SELECT p.id, p.sale_id, s.invoice_number, s.customer_name, p.payment_mode, p.amount, p.created_at,
+          COALESCE(s.bird_type, 'broiler') as bird_type
         FROM sale_payments p
         JOIN sales s ON s.id = p.sale_id${tenantJoinFilter}
       ) t1
@@ -897,9 +931,11 @@ export class ReportsService {
         payment_mode as "payment_mode",
         amount, created_at,
         'Completed' as status,
-        'Godown' as type
+        'Godown' as type,
+        bird_type as "birdType"
       FROM (
-        SELECT p.id, p.godown_sale_id, s.invoice_number, s.customer_name, p.payment_mode, p.amount, p.created_at
+        SELECT p.id, p.godown_sale_id, s.invoice_number, s.customer_name, p.payment_mode, p.amount, p.created_at,
+          COALESCE(s.bird_type, 'broiler') as bird_type
         FROM godown_sale_payments p
         JOIN godown_sales s ON s.id = p.godown_sale_id${tenantJoinFilter}
       ) t2
@@ -911,7 +947,8 @@ export class ReportsService {
         payment_mode as "payment_mode",
         amount, created_at,
         status,
-        'Voucher' as type
+        'Voucher' as type,
+        bird_type as "birdType"
       FROM (
         SELECT
           v.id::bigint as id,
@@ -924,7 +961,8 @@ export class ReportsService {
           CASE
             WHEN LOWER(COALESCE(v.status, 'paid')) IN ('paid', 'approved', 'completed') THEN 'Completed'
             ELSE INITCAP(v.status)
-          END as status
+          END as status,
+          'broiler' as bird_type
         FROM payment_vouchers v
         WHERE LOWER(v.voucher_type) = 'in'
           AND LOWER(COALESCE(v.status, 'paid')) <> 'cancelled'
@@ -1077,6 +1115,7 @@ export class ReportsService {
         date: s.saleDate,
         party: s.customerName || '-',
         purchaseBillNo: s.purchaseBillNo || '-',
+        birdType: s.birdType || 'broiler',
         birds,
         purchaseWeight: fromWeight,
         recordedWeight: toWeight,
@@ -1086,6 +1125,15 @@ export class ReportsService {
     });
 
     const godownAverages = await this.godownService.getInwardAverages(endDate);
+    const mortalityInwardIds = [...new Set(godownMortalities.map((m) => m.godownInwardId).filter(Boolean))] as string[];
+    const mortalityInwards = mortalityInwardIds.length
+      ? await this.godownInwardRepository.find({
+          where: mortalityInwardIds.map((id) => this.tenantWhere({ id })),
+        })
+      : [];
+    const mortalityInwardType = new Map(
+      mortalityInwards.map((e) => [String(e.id), e.birdType || 'broiler'] as const),
+    );
     const inwardRows = inwards.map(e => {
       const related = cagesByInward.get(String(e.id)) || [];
       const birds = related.reduce((sum, c) => sum + (parseInt(String(c.numberOfBirds), 10) || 0), 0) || (e.numberOfBirds || 0);
@@ -1102,6 +1150,7 @@ export class ReportsService {
         date: e.entryDate,
         party: e.supplierName || '-',
         purchaseBillNo: e.purchaseInvoiceNo || '-',
+        birdType: e.birdType || 'broiler',
         birds,
         purchaseWeight: expectedKg,
         recordedWeight: weighed == null ? null : this.round2(weighed),
@@ -1124,6 +1173,7 @@ export class ReportsService {
         date: s.saleDate,
         party: s.customerName || '-',
         purchaseBillNo: '-',
+        birdType: s.birdType || 'broiler',
         birds,
         purchaseWeight: stockKg,
         recordedWeight: billed == null ? null : this.round2(billed),
@@ -1146,6 +1196,7 @@ export class ReportsService {
         date: m.mortalityDate,
         party: m.reason || 'Mortality',
         purchaseBillNo: '-',
+        birdType: m.birdType || (m.godownInwardId && mortalityInwardType.get(String(m.godownInwardId))) || 'broiler',
         birds,
         purchaseWeight: stockKg,
         recordedWeight: weighed == null ? null : this.round2(weighed),
@@ -1178,6 +1229,7 @@ export class ReportsService {
         date: po.orderDate,
         party: po.supplierName || '-',
         purchaseBillNo: po.orderNumber || '-',
+        birdType: po.birdType || 'broiler',
         birds: po.totalBirds != null ? Number(po.totalBirds) : billed.birds,
         purchaseWeight,
         recordedWeight: soldKg,

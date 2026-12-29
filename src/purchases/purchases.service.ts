@@ -10,6 +10,7 @@ import { UpdatePurchaseOrderDto } from './dto/update-purchase-order.dto';
 import { AccountingService } from '../modules/accounting/accounting.service';
 import { TenantContextService } from '../tenants/tenant-context.service';
 import { derivePaymentStatus } from '../common/payment-status.util';
+import { DEFAULT_BIRD_TYPE, normalizeBirdType } from '../common/bird-type';
 
 @Injectable()
 export class PurchasesService {
@@ -134,6 +135,7 @@ export class PurchasesService {
       farmerMobile: dto.farmerMobile,
       farmLocation: dto.farmLocation,
       vehicleId: dto.vehicleId,
+      birdType: normalizeBirdType(dto.birdType),
       purchaseMode,
       totalBirds,
       remainingWeight: purchaseMode === 'bulk' ? totalWeight : null,
@@ -199,7 +201,8 @@ export class PurchasesService {
     supplier?: string,
     status?: string,
     page?: number,
-    limit?: number
+    limit?: number,
+    birdType?: string,
   ): Promise<any> {
     const query = this.purchaseOrderRepository.createQueryBuilder('po')
       .leftJoinAndSelect('po.items', 'items')
@@ -217,6 +220,9 @@ export class PurchasesService {
       } else {
         query.andWhere('po.purchasePaymentStatus = :status', { status });
       }
+    }
+    if (birdType && birdType !== 'all') {
+      query.andWhere('po.birdType = :birdType', { birdType });
     }
 
     if (page && limit) {
@@ -242,6 +248,9 @@ export class PurchasesService {
         } else {
           summaryQuery.andWhere('po.purchasePaymentStatus = :status', { status });
         }
+      }
+      if (birdType && birdType !== 'all') {
+        summaryQuery.andWhere('po.birdType = :birdType', { birdType });
       }
 
       const summary = await summaryQuery.getRawOne();
@@ -365,6 +374,7 @@ export class PurchasesService {
       farmerMobile: dto.farmerMobile ?? order.farmerMobile,
       farmLocation: dto.farmLocation ?? order.farmLocation,
       vehicleId: dto.vehicleId ?? order.vehicleId,
+      birdType: dto.birdType != null ? normalizeBirdType(dto.birdType) : order.birdType,
       purchaseMode,
       totalBirds,
       remainingWeight,
@@ -388,6 +398,7 @@ export class PurchasesService {
       farmerMobile: order.farmerMobile,
       farmLocation: order.farmLocation,
       vehicleId: order.vehicleId,
+      birdType: order.birdType,
       purchaseMode: order.purchaseMode,
       totalBirds: order.totalBirds,
       remainingWeight: order.remainingWeight,
@@ -446,6 +457,7 @@ export class PurchasesService {
     totalBirds: number | null;
     remainingWeight: number | null;
     remainingBirds: number | null;
+    birdType: string;
   }>> {
     const qb = this.purchaseOrderRepository
       .createQueryBuilder('po')
@@ -455,6 +467,7 @@ export class PurchasesService {
         'po.orderDate',
         'po.supplierName',
         'po.purchaseMode',
+        'po.birdType',
         'po.totalWeight',
         'po.totalBirds',
         'po.remainingWeight',
@@ -469,6 +482,7 @@ export class PurchasesService {
       orderDate: o.orderDate,
       supplierName: o.supplierName,
       purchaseMode: o.purchaseMode || 'cage',
+      birdType: o.birdType || DEFAULT_BIRD_TYPE,
       totalWeight: Number(o.totalWeight || 0),
       totalBirds: o.totalBirds != null ? Number(o.totalBirds) : null,
       remainingWeight: o.remainingWeight != null ? Number(o.remainingWeight) : null,

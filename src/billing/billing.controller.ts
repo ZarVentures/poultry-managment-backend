@@ -17,7 +17,8 @@ export class BillingController {
   getCompanyReport(
     @Query('from') fromDate?: string,
     @Query('to') toDate?: string,
-  ) { return this.billingService.getCompanyReport(fromDate, toDate); }
+    @Query('birdType') birdType?: string,
+  ) { return this.billingService.getCompanyReport(fromDate, toDate, birdType); }
 
   // Parties
   @Get('parties')

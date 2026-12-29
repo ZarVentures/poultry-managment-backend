@@ -181,7 +181,8 @@ export class GodownController {
     @Query('endDate') endDate?: string,
     @Query('type') type?: string,
     @Query('search') search?: string,
+    @Query('birdType') birdType?: string,
   ) {
-    return this.godownService.getStockLedger({ startDate, endDate, type, search });
+    return this.godownService.getStockLedger({ startDate, endDate, type, search, birdType });
   }
 }

@@ -11,6 +11,7 @@ import { BirdReturn } from '../sales/entities/bird-return.entity';
 import { Mortality } from '../mortality/mortality.entity';
 import { CagesModule } from '../cages/cages.module';
 import { PermissionsModule } from '../permissions/permissions.module';
+import { PurchaseOrder } from '../purchases/entities/purchase-order.entity';
 
 @Module({
   imports: [
@@ -22,6 +23,7 @@ import { PermissionsModule } from '../permissions/permissions.module';
       GodownExpense,
       BirdReturn,
       Mortality,
+      PurchaseOrder,
     ]),
     CagesModule,
     PermissionsModule,

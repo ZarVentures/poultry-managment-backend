@@ -10,6 +10,7 @@ import { TenantContextService } from '../tenants/tenant-context.service';
 import { CagesService } from '../cages/cages.service';
 import { derivePaymentStatus } from '../common/payment-status.util';
 import { PurchaseOrder } from '../purchases/entities/purchase-order.entity';
+import { DEFAULT_BIRD_TYPE, normalizeBirdType } from '../common/bird-type';
 
 @Injectable()
 export class SalesService {
@@ -107,6 +108,8 @@ export class SalesService {
     const purchase = dto.purchaseBillNo
       ? await this.findPurchaseByBillNo(dto.purchaseBillNo)
       : null;
+    const birdType = normalizeBirdType(dto.birdType);
+    this.assertBillMatchesBirdType(purchase, birdType);
     const isBulkPurchase = purchase?.purchaseMode === 'bulk';
     if (isBulkPurchase && dto.saleMode === 'from_godown') {
       throw new BadRequestException('Bulk purchases cannot be sold from godown');
@@ -142,6 +145,7 @@ export class SalesService {
       saleDate: dto.saleDate,
       saleMode: dto.saleMode,
       productType: dto.productType,
+      birdType,
       quantity: parseFloat(dto.quantity || '0'),
       unit: dto.unit,
       unitPrice: parseFloat(dto.unitPrice || '0'),
@@ -337,6 +341,7 @@ export class SalesService {
       saleDate: dto.saleDate ?? sale.saleDate,
       saleMode: dto.saleMode ?? sale.saleMode,
       productType: dto.productType ?? sale.productType,
+      birdType: dto.birdType != null ? normalizeBirdType(dto.birdType) : sale.birdType,
       quantity, unitPrice, ...amounts,
       weightShortageKg: dto.weightShortageKg !== undefined || dto.weightShortage !== undefined
         ? parseFloat(dto.weightShortageKg || dto.weightShortage || '0') || 0
@@ -351,6 +356,7 @@ export class SalesService {
 
     const nextBill = dto.purchaseBillNo ?? sale.purchaseBillNo;
     const nextPurchase = nextBill ? await this.findPurchaseByBillNo(nextBill) : null;
+    this.assertBillMatchesBirdType(nextPurchase, sale.birdType || DEFAULT_BIRD_TYPE);
     const nextIsBulk = nextPurchase?.purchaseMode === 'bulk';
     if (nextIsBulk && (dto.saleMode ?? sale.saleMode) === 'from_godown') {
       throw new BadRequestException('Bulk purchases cannot be sold from godown');
@@ -374,6 +380,7 @@ export class SalesService {
       saleDate: sale.saleDate,
       saleMode: sale.saleMode,
       productType: sale.productType,
+      birdType: sale.birdType,
       quantity: sale.quantity,
       unitPrice: sale.unitPrice,
       totalAmount: sale.totalAmount,
@@ -416,6 +423,17 @@ export class SalesService {
     await this.revertBulkSale(sale.purchaseBillNo, Number(sale.quantity || 0), Number(sale.numberOfBirds || 0));
     await this.cagesService.revertVehicleSaleCages(id);
     await this.saleRepository.remove(sale);
+  }
+
+  private assertBillMatchesBirdType(purchase: PurchaseOrder | null, birdType: string): void {
+    if (!purchase) return;
+    const poType = normalizeBirdType(purchase.birdType);
+    const saleType = normalizeBirdType(birdType);
+    if (poType !== saleType) {
+      throw new BadRequestException(
+        `Purchase bill ${purchase.orderNumber} is ${poType}, not ${saleType}`,
+      );
+    }
   }
 
   private async findPurchaseByBillNo(orderNumber: string): Promise<PurchaseOrder | null> {

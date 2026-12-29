@@ -2,6 +2,7 @@ import { Column, Entity, PrimaryGeneratedColumn, OneToMany } from 'typeorm';
 import { PurchaseOrderItem } from './purchase-order-item.entity';
 import { PurchaseOrderPayment } from './purchase-order-payment.entity';
 import { Cage } from '../../cages/cage.entity';
+import { BirdType, DEFAULT_BIRD_TYPE } from '../../common/bird-type';
 
 export type PurchaseStatus = 'pending' | 'received' | 'cancelled';
 export type PurchasePaymentStatus = 'paid' | 'pending' | 'partial';
@@ -50,7 +51,9 @@ export class PurchaseOrder {
   @Column({ name: 'vehicle_id', type: 'bigint', nullable: true })
   vehicleId?: string;
 
-  // Bird details (bird_type removed — broiler only)
+  @Column({ name: 'bird_type', type: 'varchar', length: 30, default: DEFAULT_BIRD_TYPE })
+  birdType!: BirdType;
+
   @Column({ name: 'purchase_mode', type: 'varchar', length: 20, default: 'cage' })
   purchaseMode!: PurchaseMode;
 
